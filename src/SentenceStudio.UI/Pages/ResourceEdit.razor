@@ -1,0 +1,860 @@
+@page "/resources/edit/{Id}"
+@attribute [Authorize]
+@using SentenceStudio.Services
+
+@if (isLoading)
+{
+    <div class="d-flex justify-content-center p-5">
+        <div class="spinner-border text-primary" role="status"></div>
+    </div>
+}
+else
+{
+    <PageHeader Title="@(resource.Title ?? "Resource")" ShowBack="true" OnBack="GoBack">
+        <PrimaryActions>
+            <button class="btn btn-ss-primary" @onclick="SaveResource" disabled="@isSaving">
+                @if (isSaving) { <span class="spinner-border spinner-border-sm me-1"></span> }
+                Save
+            </button>
+        </PrimaryActions>
+        <SecondaryActions>
+            <li><button class="dropdown-item" @onclick="SaveResource" disabled="@isSaving"><i class="bi bi-check-lg me-2"></i>Save</button></li>
+            <li><hr class="dropdown-divider" /></li>
+            <li><button class="dropdown-item text-danger" @onclick="RequestDelete"><i class="bi bi-trash me-2"></i>Delete</button></li>
+        </SecondaryActions>
+    </PageHeader>
+
+    @if (resource.IsSmartResource)
+    {
+        <div class="alert alert-info d-flex align-items-center gap-2 mb-3">
+            <i class="bi bi-robot"></i>
+            <strong>Smart Resource</strong>
+            <span class="text-secondary-ss">— Auto-updated by the system</span>
+        </div>
+    }
+
+    <div class="card card-ss p-4 mb-3">
+        <h5 class="ss-title3 mb-3">Basic Information</h5>
+
+        <div class="mb-3">
+            <label class="form-label ss-body2 text-secondary-ss">Title</label>
+            <input type="text" class="form-control form-control-ss" @bind="resource.Title" />
+        </div>
+
+        <div class="mb-3">
+            <label class="form-label ss-body2 text-secondary-ss">Description</label>
+            <textarea class="form-control form-control-ss" @bind="resource.Description" rows="3"></textarea>
+        </div>
+
+        <div class="row">
+            <div class="col-md-6 mb-3">
+                <label class="form-label ss-body2 text-secondary-ss">Media Type</label>
+                <select class="form-select form-control-ss" @bind="resource.MediaType">
+                    @foreach (var type in mediaTypes)
+                    {
+                        <option value="@type">@type</option>
+                    }
+                </select>
+            </div>
+            <div class="col-md-6 mb-3">
+                <label class="form-label ss-body2 text-secondary-ss">Language</label>
+                <select class="form-select form-control-ss" @bind="resource.Language">
+                    @foreach (var lang in languages)
+                    {
+                        <option value="@lang">@lang</option>
+                    }
+                </select>
+            </div>
+        </div>
+
+        <div class="mb-3">
+            <label class="form-label ss-body2 text-secondary-ss">Media URL</label>
+            <input type="url" class="form-control form-control-ss" @bind="resource.MediaUrl" />
+        </div>
+
+        <div class="mb-3">
+            <label class="form-label ss-body2 text-secondary-ss">Tags (comma separated)</label>
+            <input type="text" class="form-control form-control-ss" @bind="resource.Tags" />
+        </div>
+
+        <div class="row g-2 mt-2">
+            <div class="col-4 col-md-2"><strong class="ss-body2 text-secondary-ss">Created</strong></div>
+            <div class="col-8 col-md-4 ss-body2">@resource.CreatedAt.ToString("g")</div>
+
+            <div class="col-4 col-md-2"><strong class="ss-body2 text-secondary-ss">Updated</strong></div>
+            <div class="col-8 col-md-4 ss-body2">@resource.UpdatedAt.ToString("g")</div>
+        </div>
+    </div>
+
+    <div class="card card-ss p-4 mb-3">
+        <div class="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2 mb-3">
+            <h5 class="ss-title3 mb-0">Transcript</h5>
+            @if (!string.IsNullOrWhiteSpace(resource.Transcript))
+            {
+                <a class="btn btn-sm btn-outline-secondary text-nowrap" href="/conversation?resourceId=@resource.Id">
+                    <i class="bi bi-chat-dots me-1"></i>Practice Conversation
+                </a>
+            }
+        </div>
+        <textarea class="form-control form-control-ss" @bind="resource.Transcript" rows="6"></textarea>
+    </div>
+
+    <div class="card card-ss p-4 mb-3">
+        <h5 class="ss-title3 mb-3">Translation</h5>
+        <textarea class="form-control form-control-ss" @bind="resource.Translation" rows="6"></textarea>
+    </div>
+
+    @* Vocabulary *@
+    <div class="card card-ss p-4 mb-3">
+        <div class="d-flex justify-content-between align-items-center mb-3">
+            <h5 class="ss-title3 mb-0">Vocabulary (@(resource.Vocabulary?.Count ?? 0) items)</h5>
+            @if (!string.IsNullOrWhiteSpace(resource.Transcript))
+            {
+                <button class="btn btn-ss-secondary btn-sm" @onclick="GenerateVocabularyFromTranscript"
+                        disabled="@isGeneratingVocabulary">
+                    @if (isGeneratingVocabulary)
+                    {
+                        <span class="spinner-border spinner-border-sm me-1"></span>
+                        <span>Generating...</span>
+                    }
+                    else
+                    {
+                        <i class="bi bi-stars me-1"></i>
+                        <span>Generate from Transcript</span>
+                    }
+                </button>
+            }
+        </div>
+
+        <div class="mb-3">
+            <label class="form-label ss-body2 text-secondary-ss">Import vocabulary (one pair per line)</label>
+            <textarea class="form-control form-control-ss" @bind="vocabList" rows="4"
+                      placeholder="target, native"></textarea>
+        </div>
+
+        <div class="d-flex align-items-center gap-3 mb-3">
+            <div class="form-check">
+                <input class="form-check-input" type="radio" name="editDelimiter" id="editDelimComma"
+                       checked="@(delimiter == "comma")" @onchange="SetDelimiterComma" />
+                <label class="form-check-label ss-body2" for="editDelimComma">Comma</label>
+            </div>
+            <div class="form-check">
+                <input class="form-check-input" type="radio" name="editDelimiter" id="editDelimTab"
+                       checked="@(delimiter == "tab")" @onchange="SetDelimiterTab" />
+                <label class="form-check-label ss-body2" for="editDelimTab">Tab</label>
+            </div>
+            <button class="btn btn-ss-secondary btn-sm ms-auto" @onclick="ImportVocabulary"
+                    disabled="@string.IsNullOrWhiteSpace(vocabList)">
+                Import
+            </button>
+        </div>
+
+        <div class="mb-3">
+            <label class="form-label ss-body2 text-secondary-ss">Or import from a file (.txt, .csv)</label>
+            <div class="d-flex align-items-center gap-2">
+                <label class="btn btn-ss-secondary btn-sm mb-0" for="fileImportEdit" role="button" style="cursor:pointer">
+                    <i class="bi bi-file-earmark-arrow-up me-1"></i>Choose File
+                </label>
+                <InputFile id="fileImportEdit" OnChange="HandleFileImport" accept=".txt,.csv" class="d-none" />
+                @if (isImportingFile)
+                {
+                    <span class="spinner-border spinner-border-sm text-primary"></span>
+                    <span class="ss-body2 text-secondary-ss">Importing...</span>
+                }
+                @if (!string.IsNullOrEmpty(fileImportStatus))
+                {
+                    <span class="ss-body2 text-secondary-ss">@fileImportStatus</span>
+                }
+            </div>
+        </div>
+
+        @if (resource.Vocabulary?.Count > 0)
+        {
+            <div class="list-group list-group-flush">
+                @foreach (var word in resource.Vocabulary)
+                {
+                    <div class="list-group-item d-flex justify-content-between align-items-center bg-transparent border-secondary px-0">
+                        <div>
+                            <strong class="ss-body1">@word.TargetLanguageTerm</strong>
+                            <span class="text-secondary-ss ms-2">@word.NativeLanguageTerm</span>
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+        else
+        {
+            <p class="text-secondary-ss ss-body2 mb-0">No vocabulary items yet.</p>
+        }
+    </div>
+}
+
+@if (showDeleteConfirm)
+{
+    <div class="modal-backdrop fade show"></div>
+    <div class="modal fade show d-block" tabindex="-1" role="dialog">
+        <div class="modal-dialog modal-dialog-centered" role="document">
+            <div class="modal-content bg-surface">
+                <div class="modal-header border-0">
+                    <h5 class="modal-title text-error-ss">
+                        <i class="bi bi-exclamation-triangle-fill me-2"></i>Confirm Delete
+                    </h5>
+                    <button type="button" class="btn-close" @onclick="CancelDelete"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="ss-body2">@deleteConfirmMessage</p>
+                </div>
+                <div class="modal-footer border-0">
+                    <button type="button" class="btn btn-ss-secondary" @onclick="CancelDelete">Cancel</button>
+                    <button type="button" class="btn btn-ss-danger" @onclick="ConfirmDelete" disabled="@isDeleting">
+                        @if (isDeleting)
+                        {
+                            <span class="spinner-border spinner-border-sm me-1"></span>
+                        }
+                        Delete
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public string Id { get; set; } = "";
+
+    [Inject] private LearningResourceRepository ResourceRepo { get; set; } = default!;
+    [Inject] private UserProfileRepository ProfileRepo { get; set; } = default!;
+    [Inject] private ExampleSentenceRepository ExampleSentenceRepo { get; set; } = default!;
+    [Inject] private AiService AiSvc { get; set; } = default!;
+    [Inject] private TranscriptFormattingService TranscriptFormatting { get; set; } = default!;
+    [Inject] private SentenceStudio.Abstractions.IFileSystemService FileSystem { get; set; } = default!;
+    [Inject] private NavigationManager NavManager { get; set; } = default!;
+    [Inject] private ToastService Toast { get; set; } = default!;
+    [Inject] private IJSRuntime JS { get; set; } = default!;
+    [Inject] private ILogger<ResourceEdit> Logger { get; set; } = default!;
+
+    private LearningResource resource = new();
+    private bool isLoading = true;
+    private bool isSaving;
+    private bool isGeneratingVocabulary;
+    private string vocabList = "";
+    private string delimiter = "comma";
+    private bool showDeleteConfirm;
+    private bool isImportingFile;
+    private string fileImportStatus = "";
+    private string deleteConfirmMessage = "";
+    private bool isDeleting;
+
+    private void SetDelimiterComma() => delimiter = "comma";
+    private void SetDelimiterTab() => delimiter = "tab";
+
+    private readonly string[] mediaTypes = SentenceStudio.Common.Constants.MediaTypes;
+    private readonly string[] languages = SentenceStudio.Common.Constants.Languages;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadResource();
+    }
+
+    private async Task LoadResource()
+    {
+        isLoading = true;
+        try
+        {
+            resource = await ResourceRepo.GetResourceAsync(Id);
+        }
+        catch (Exception ex)
+        {
+            Toast.ShowError($"Failed to load resource: {ex.Message}");
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private void GoBack() => NavManager.NavigateTo("/resources");
+
+    private async Task SaveResource()
+    {
+        if (string.IsNullOrWhiteSpace(resource.Title))
+        {
+            Toast.ShowError("Title is required.");
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(resource.MediaType))
+            resource.MediaType = "Other";
+        if (string.IsNullOrWhiteSpace(resource.Language))
+            resource.Language = "Other";
+
+        isSaving = true;
+        try
+        {
+            resource.UpdatedAt = DateTime.UtcNow;
+            await ResourceRepo.SaveResourceAsync(resource);
+            Toast.ShowSuccess("Resource saved.");
+        }
+        catch (Exception ex)
+        {
+            Toast.ShowError($"Failed to save: {ex.Message}");
+        }
+        finally
+        {
+            isSaving = false;
+        }
+    }
+
+    private void RequestDelete()
+    {
+        deleteConfirmMessage = "Are you sure you want to delete this resource? This cannot be undone.";
+        showDeleteConfirm = true;
+    }
+
+    private void CancelDelete()
+    {
+        showDeleteConfirm = false;
+    }
+
+    private async Task ConfirmDelete()
+    {
+        isDeleting = true;
+        try
+        {
+            await ResourceRepo.DeleteResourceAsync(resource);
+            Toast.ShowSuccess("Resource deleted.");
+            NavManager.NavigateTo("/resources");
+        }
+        catch (Exception ex)
+        {
+            Toast.ShowError($"Failed to delete: {ex.Message}");
+        }
+        finally
+        {
+            isDeleting = false;
+            showDeleteConfirm = false;
+        }
+    }
+
+    private async Task ImportVocabulary()
+    {
+        if (string.IsNullOrWhiteSpace(vocabList))
+            return;
+
+        try
+        {
+            var newWords = VocabularyWord.ParseVocabularyWords(vocabList, delimiter);
+            resource.Vocabulary ??= new List<VocabularyWord>();
+
+            int added = 0;
+            foreach (var word in newWords)
+            {
+                bool isDuplicate = resource.Vocabulary.Any(existing =>
+                    existing.TargetLanguageTerm?.Trim().Equals(word.TargetLanguageTerm?.Trim(), StringComparison.OrdinalIgnoreCase) == true);
+
+                if (!isDuplicate)
+                {
+                    var dbWord = await GetOrCreateWordAsync(
+                        word.TargetLanguageTerm?.Trim() ?? "",
+                        word.NativeLanguageTerm?.Trim() ?? "");
+                    resource.Vocabulary.Add(dbWord);
+                    added++;
+                }
+            }
+
+            // Persist the resource-vocabulary mappings
+            await ResourceRepo.SaveResourceAsync(resource);
+
+            vocabList = "";
+            Toast.ShowSuccess($"Imported {added} vocabulary words.");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "ImportVocabulary error");
+            Toast.ShowError($"Import failed: {ex.Message}");
+        }
+    }
+
+    private async Task HandleFileImport(InputFileChangeEventArgs e)
+    {
+        var file = e.File;
+        if (file is null) return;
+
+        isImportingFile = true;
+        fileImportStatus = "";
+        StateHasChanged();
+
+        try
+        {
+            using var stream = file.OpenReadStream(maxAllowedSize: 1_048_576);
+            using var reader = new System.IO.StreamReader(stream);
+            var content = await reader.ReadToEndAsync();
+
+            if (string.IsNullOrWhiteSpace(content))
+            {
+                Toast.ShowError("File is empty.");
+                return;
+            }
+
+            var newWords = VocabularyWord.ParseVocabularyWords(content, delimiter);
+            resource.Vocabulary ??= new List<VocabularyWord>();
+
+            int added = 0;
+            foreach (var word in newWords)
+            {
+                bool isDuplicate = resource.Vocabulary.Any(existing =>
+                    existing.TargetLanguageTerm?.Trim().Equals(word.TargetLanguageTerm?.Trim(), StringComparison.OrdinalIgnoreCase) == true);
+
+                if (!isDuplicate)
+                {
+                    var dbWord = await GetOrCreateWordAsync(
+                        word.TargetLanguageTerm?.Trim() ?? "",
+                        word.NativeLanguageTerm?.Trim() ?? "");
+                    resource.Vocabulary.Add(dbWord);
+                    added++;
+                }
+            }
+
+            if (added > 0)
+            {
+                await ResourceRepo.SaveResourceAsync(resource);
+                fileImportStatus = $"{added} words from {file.Name}";
+                Toast.ShowSuccess($"Imported {added} vocabulary words from file.");
+            }
+            else
+            {
+                Toast.ShowInfo("No new vocabulary words found in file (may be duplicates or wrong format).");
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "HandleFileImport error");
+            Toast.ShowError($"File import failed: {ex.Message}");
+        }
+        finally
+        {
+            isImportingFile = false;
+        }
+    }
+
+    private async Task GenerateVocabulary()
+    {
+        if (string.IsNullOrWhiteSpace(resource.Transcript))
+        {
+            Toast.ShowError("No transcript available to generate vocabulary from.");
+            return;
+        }
+
+        isGeneratingVocabulary = true;
+        StateHasChanged();
+
+        try
+        {
+            var profile = await ProfileRepo.GetAsync();
+            var targetLanguage = !string.IsNullOrWhiteSpace(resource.Language)
+                ? resource.Language
+                : profile?.TargetLanguage ?? "Korean";
+            var nativeLanguage = profile?.NativeLanguage ?? "English";
+
+            string prompt = $@"Extract all {targetLanguage} vocabulary from this transcript for a language learner.
+Return a JSON array where each object has:
+- ""TargetLanguageTerm"" ({targetLanguage}, dictionary form)
+- ""NativeLanguageTerm"" ({nativeLanguage} translation)
+- ""Lemma"" (the dictionary root form in {targetLanguage}, e.g. 주문하다 → 주문, 대학교 때 → 대학교)
+- ""Language"" (the language of the term, usually ""{targetLanguage}"" but use the actual language if a term is borrowed or mixed)
+
+Include nouns, verbs, adjectives, adverbs, and useful expressions.
+
+Transcript:
+{resource.Transcript}
+";
+
+            Logger.LogDebug("Generating vocabulary for {Language} transcript ({Length} chars)", targetLanguage, resource.Transcript.Length);
+
+            var vocabulary = await AiSvc.SendPrompt<List<VocabularyWord>>(prompt);
+
+            if (vocabulary == null || !vocabulary.Any())
+            {
+                Toast.ShowError("AI did not generate any vocabulary. Try again.");
+                return;
+            }
+
+            Logger.LogDebug("AI returned {Count} vocabulary words", vocabulary.Count);
+
+            resource.Vocabulary ??= new List<VocabularyWord>();
+            int newWordsCreated = 0;
+            int existingWordsLinked = 0;
+            int duplicatesSkipped = 0;
+
+            foreach (var wordData in vocabulary)
+            {
+                if (string.IsNullOrWhiteSpace(wordData.TargetLanguageTerm))
+                    continue;
+
+                var targetTerm = wordData.TargetLanguageTerm.Trim();
+                var nativeTerm = wordData.NativeLanguageTerm?.Trim() ?? "";
+
+                // Detect swapped terms — only for non-Latin-script target languages
+                // (e.g., Korean, Japanese, Chinese, Arabic). For Latin-script targets
+                // (Spanish, French, German, etc.) both terms are Latin, so trust the AI.
+                if (!IsLatinScriptLanguage(targetLanguage))
+                {
+                    bool targetIsLatin = IsLikelyLatinScript(targetTerm);
+                    bool nativeIsLatin = IsLikelyLatinScript(nativeTerm);
+
+                    if (targetIsLatin && !nativeIsLatin)
+                        (targetTerm, nativeTerm) = (nativeTerm, targetTerm);
+                    else if (targetIsLatin && nativeIsLatin)
+                        continue;
+                }
+
+                // Skip if already in resource
+                if (resource.Vocabulary.Any(w =>
+                    w.TargetLanguageTerm?.Trim().Equals(targetTerm, StringComparison.OrdinalIgnoreCase) == true))
+                {
+                    duplicatesSkipped++;
+                    continue;
+                }
+
+                try
+                {
+                    var word = await GetOrCreateWordAsync(targetTerm, nativeTerm, wordData.Lemma?.Trim(), wordData.Language?.Trim() ?? targetLanguage);
+                    resource.Vocabulary.Add(word);
+
+                    if ((DateTime.UtcNow - word.CreatedAt).TotalSeconds < 5)
+                        newWordsCreated++;
+                    else
+                        existingWordsLinked++;
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogError(ex, "Error processing word '{Term}'", targetTerm);
+                }
+            }
+
+            // Save resource with new vocabulary associations
+            await ResourceRepo.SaveResourceAsync(resource);
+
+            var msg = $"Generated {vocabulary.Count} words: {newWordsCreated} new, {existingWordsLinked} linked";
+            if (duplicatesSkipped > 0)
+                msg += $", {duplicatesSkipped} skipped (already in resource)";
+            Toast.ShowSuccess(msg);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "GenerateVocabulary error");
+            Toast.ShowError($"Vocabulary generation failed: {ex.Message}");
+        }
+        finally
+        {
+            isGeneratingVocabulary = false;
+        }
+    }
+
+    private async Task<VocabularyWord> GetOrCreateWordAsync(string targetTerm, string nativeTerm, string? lemma = null, string? language = null)
+    {
+        var existing = await ResourceRepo.GetWordByTargetTermAsync(targetTerm);
+        if (existing != null)
+        {
+            bool changed = false;
+            // Backfill lemma if the existing word doesn't have one
+            if (!string.IsNullOrWhiteSpace(lemma) && string.IsNullOrWhiteSpace(existing.Lemma))
+            {
+                existing.Lemma = lemma;
+                changed = true;
+            }
+            // Backfill language if the existing word doesn't have one
+            if (!string.IsNullOrWhiteSpace(language) && string.IsNullOrWhiteSpace(existing.Language))
+            {
+                existing.Language = language;
+                changed = true;
+            }
+            if (changed)
+            {
+                existing.UpdatedAt = DateTime.UtcNow;
+                await ResourceRepo.SaveWordAsync(existing);
+            }
+            return existing;
+        }
+
+        var word = new VocabularyWord
+        {
+            TargetLanguageTerm = targetTerm,
+            NativeLanguageTerm = nativeTerm,
+            Lemma = lemma,
+            Language = language,
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow
+        };
+
+        var result = await ResourceRepo.SaveWordAsync(word);
+        if (result <= 0)
+            throw new Exception($"Failed to save word: {targetTerm}");
+
+        return word;
+    }
+
+    private async Task GenerateVocabularyFromTranscript()
+    {
+        if (string.IsNullOrWhiteSpace(resource.Transcript))
+        {
+            Toast.ShowError("No transcript available to generate vocabulary from.");
+            return;
+        }
+
+        isGeneratingVocabulary = true;
+        StateHasChanged();
+
+        try
+        {
+            var profile = await ProfileRepo.GetAsync();
+            var targetLanguage = !string.IsNullOrWhiteSpace(resource.Language)
+                ? resource.Language
+                : profile?.TargetLanguage ?? "Korean";
+            var nativeLanguage = profile?.NativeLanguage ?? "English";
+            var normalizedTranscript = TranscriptFormatting.NormalizeForSpeech(resource.Transcript, targetLanguage);
+            var prompt = await RenderVocabularyExtractionPromptAsync(normalizedTranscript, targetLanguage, nativeLanguage);
+
+            Logger.LogDebug("Generating learning items for {Language} transcript ({Length} chars)", targetLanguage, normalizedTranscript.Length);
+
+            var extraction = await AiSvc.SendPrompt<VocabularyExtractionResponse>(prompt);
+            var items = extraction?.Vocabulary?
+                .Where(item => !string.IsNullOrWhiteSpace(item.TargetLanguageTerm))
+                .ToList() ?? new List<ExtractedVocabularyItem>();
+
+            if (!items.Any())
+            {
+                Toast.ShowError("AI did not generate any learning items. Try again.");
+                return;
+            }
+
+            resource.Vocabulary ??= new List<VocabularyWord>();
+
+            var newItemsCreated = 0;
+            var existingItemsLinked = 0;
+            var duplicatesSkipped = 0;
+            var exampleSentencesSaved = 0;
+
+            foreach (var item in items)
+            {
+                var targetTerm = item.TargetLanguageTerm.Trim();
+                var nativeTerm = item.NativeLanguageTerm?.Trim() ?? string.Empty;
+
+                if (!IsLatinScriptLanguage(targetLanguage))
+                {
+                    var targetIsLatin = IsLikelyLatinScript(targetTerm);
+                    var nativeIsLatin = IsLikelyLatinScript(nativeTerm);
+
+                    if (targetIsLatin && !nativeIsLatin)
+                    {
+                        (targetTerm, nativeTerm) = (nativeTerm, targetTerm);
+                    }
+                    else if (targetIsLatin && nativeIsLatin)
+                    {
+                        continue;
+                    }
+                }
+
+                if (resource.Vocabulary.Any(existing =>
+                    existing.TargetLanguageTerm?.Trim().Equals(targetTerm, StringComparison.OrdinalIgnoreCase) == true))
+                {
+                    duplicatesSkipped++;
+                    continue;
+                }
+
+                try
+                {
+                    var word = await GetOrCreateLearningItemAsync(
+                        targetTerm,
+                        nativeTerm,
+                        item.Lemma?.Trim(),
+                        targetLanguage,
+                        MergeTags(item.Tags, item.PartOfSpeech));
+                    resource.Vocabulary.Add(word);
+
+                    if ((DateTime.UtcNow - word.CreatedAt).TotalSeconds < 5)
+                        newItemsCreated++;
+                    else
+                        existingItemsLinked++;
+
+                    if (await PersistExampleSentenceAsync(word, item))
+                        exampleSentencesSaved++;
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogError(ex, "Error processing generated learning item '{Term}'", targetTerm);
+                }
+            }
+
+            await ResourceRepo.SaveResourceAsync(resource);
+
+            var message = $"Generated {items.Count} items: {newItemsCreated} new, {existingItemsLinked} linked";
+            if (duplicatesSkipped > 0)
+                message += $", {duplicatesSkipped} skipped";
+            if (exampleSentencesSaved > 0)
+                message += $", {exampleSentencesSaved} examples saved";
+
+            Toast.ShowSuccess(message);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "GenerateVocabularyFromTranscript error");
+            Toast.ShowError($"Learning item generation failed: {ex.Message}");
+        }
+        finally
+        {
+            isGeneratingVocabulary = false;
+        }
+    }
+
+    private async Task<VocabularyWord> GetOrCreateLearningItemAsync(
+        string targetTerm,
+        string nativeTerm,
+        string? lemma,
+        string? language,
+        string? tags)
+    {
+        var existing = await ResourceRepo.GetWordByTargetTermAsync(targetTerm);
+        if (existing != null)
+        {
+            var changed = false;
+
+            if (!string.IsNullOrWhiteSpace(lemma) && string.IsNullOrWhiteSpace(existing.Lemma))
+            {
+                existing.Lemma = lemma;
+                changed = true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(language) && string.IsNullOrWhiteSpace(existing.Language))
+            {
+                existing.Language = language;
+                changed = true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(nativeTerm) && string.IsNullOrWhiteSpace(existing.NativeLanguageTerm))
+            {
+                existing.NativeLanguageTerm = nativeTerm;
+                changed = true;
+            }
+
+            var mergedTags = MergeTags(existing.Tags, tags);
+            if (!string.Equals(existing.Tags, mergedTags, StringComparison.Ordinal))
+            {
+                existing.Tags = mergedTags;
+                changed = true;
+            }
+
+            if (changed)
+            {
+                existing.UpdatedAt = DateTime.UtcNow;
+                await ResourceRepo.SaveWordAsync(existing);
+            }
+
+            return existing;
+        }
+
+        var word = new VocabularyWord
+        {
+            TargetLanguageTerm = targetTerm,
+            NativeLanguageTerm = nativeTerm,
+            Lemma = lemma,
+            Language = language,
+            Tags = tags,
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow
+        };
+
+        var result = await ResourceRepo.SaveWordAsync(word);
+        if (result <= 0)
+            throw new Exception($"Failed to save word: {targetTerm}");
+
+        return word;
+    }
+
+    private async Task<string> RenderVocabularyExtractionPromptAsync(string transcript, string targetLanguage, string nativeLanguage)
+    {
+        using System.IO.Stream templateStream = await FileSystem.OpenAppPackageFileAsync("ExtractVocabularyFromTranscript.scriban-txt");
+        using var reader = new System.IO.StreamReader(templateStream);
+        var template = Scriban.Template.Parse(await reader.ReadToEndAsync());
+        return await template.RenderAsync(new
+        {
+            native_language = nativeLanguage,
+            target_language = targetLanguage,
+            video_title = resource.Title,
+            channel_name = (string?)null,
+            transcript,
+            existing_terms = resource.Vocabulary?
+                .Select(v => v.TargetLanguageTerm)
+                .Where(term => !string.IsNullOrWhiteSpace(term))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList() ?? new List<string>(),
+            max_words = 12,
+            proficiency_level = (string?)null
+        });
+    }
+
+    private async Task<bool> PersistExampleSentenceAsync(VocabularyWord word, ExtractedVocabularyItem item)
+    {
+        if (string.IsNullOrWhiteSpace(item.ExampleSentence))
+        {
+            return false;
+        }
+
+        return await ExampleSentenceRepo.CreateOrUpdateCoreAsync(new ExampleSentence
+        {
+            VocabularyWordId = word.Id,
+            LearningResourceId = resource.Id,
+            TargetSentence = item.ExampleSentence.Trim(),
+            NativeSentence = string.IsNullOrWhiteSpace(item.ExampleSentenceTranslation)
+                ? null
+                : item.ExampleSentenceTranslation.Trim(),
+            IsCore = true
+        });
+    }
+
+    private static string? MergeTags(params string?[] values)
+    {
+        var tags = values
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .SelectMany(value => value!.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return tags.Count == 0 ? null : string.Join(", ", tags);
+    }
+
+    private static bool IsLikelyLatinScript(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        int latinCount = 0, totalLetters = 0;
+        foreach (char c in text)
+        {
+            if (char.IsLetter(c))
+            {
+                totalLetters++;
+                if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                    (c >= '\u00C0' && c <= '\u024F')) // Latin Extended (accented chars)
+                    latinCount++;
+            }
+        }
+        return totalLetters > 0 && (latinCount / (double)totalLetters) > 0.8;
+    }
+
+    private static bool IsLatinScriptLanguage(string language)
+    {
+        var latinLanguages = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "English", "Spanish", "French", "German", "Italian", "Portuguese",
+            "Dutch", "Swedish", "Norwegian", "Danish", "Finnish",
+            "Polish", "Czech", "Romanian", "Hungarian", "Turkish",
+            "Vietnamese", "Indonesian", "Malay", "Tagalog", "Swahili"
+        };
+        // Normalize: strip parenthetical suffixes like "(auto-generated)"
+        var normalized = language;
+        var parenIndex = language.IndexOf('(');
+        if (parenIndex > 0)
+            normalized = language[..parenIndex].Trim();
+        return latinLanguages.Contains(normalized);
+    }
+}

@@ -1,0 +1,34 @@
+You are preparing an adaptive {{ target_language }} conversation lesson from one imported text.
+
+Your lesson pack will be used by a conversation coach to do three things well:
+- teach useful vocabulary, phrases, expressions, and short reusable sentences from the text
+- check whether the learner really understood the text
+- move the discussion into realistic everyday conversation so the learner can speak more naturally
+
+Use this resource:
+- Title: {{ resource_title }}
+- Description: {{ resource_description }}
+- Resource language: {{ resource_language }}
+
+Transcript:
+{{ transcript }}
+
+{{ if has_existing_items }}
+Existing learning items already attached to the resource:
+{{ for item in existing_items }}
+- {{ item.term }} | meaning: {{ item.meaning }} | kind: {{ item.kind }}{{ if item.example }} | example: {{ item.example }}{{ end }}
+{{ end }}
+{{ end }}
+
+Rules:
+- Fill ResourceTitle with the actual resource title.
+- Write ResourceSummary in simple {{ native_language }} in two or three sentences.
+- Topics: choose 3 to 5 high-value discussion ideas from the text.
+- TeachingPoints: choose 8 to 12 high-value learning items. Mix words, phrases, expressions, sentence patterns, and short reusable sentences when useful.
+- Prefer items that help a learner talk, not obscure low-value details.
+- Give each teaching point a short example from the text when possible.
+- ComprehensionChecks: choose 3 to 4 checks that confirm the learner understood the main idea, important details, attitude, or cause-and-effect.
+- TransferPrompts: choose 3 to 4 realistic follow-up prompts that connect the text to everyday life or real conversation.
+- Keep ids short, lowercase, and hyphenated.
+- Avoid duplicates and avoid near-duplicate points.
+- Keep the pack practical for a real conversation lesson, not a dictionary dump.

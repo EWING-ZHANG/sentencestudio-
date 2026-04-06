@@ -1,0 +1,694 @@
+@page "/vocab-quiz"
+@attribute [Authorize]
+@using Plugin.Maui.Audio
+@implements IAsyncDisposable
+
+<div class="activity-page-wrapper">
+
+<PageHeader Title="Vocabulary Quiz" ShowBack="true" OnBack="GoBack" />
+
+<div class="activity-content">
+@if (showSessionSummary)
+{
+    <div class="d-flex flex-column align-items-center justify-content-center" style="min-height: 60vh;">
+        <h2 class="ss-title1 mb-4"><i class="bi bi-journal-check me-2"></i>Session Summary</h2>
+        <div class="card card-ss p-4" style="min-width: 340px;">
+            <div class="d-flex justify-content-around mb-3">
+                <div class="text-center">
+                    <div class="ss-title2 text-success">@correctCount</div>
+                    <small class="text-secondary-ss">Correct</small>
+                </div>
+                <div class="text-center">
+                    <div class="ss-title2">@totalTurns</div>
+                    <small class="text-secondary-ss">Total</small>
+                </div>
+                <div class="text-center">
+                    <div class="ss-title2 text-success">@wordsMastered</div>
+                    <small class="text-secondary-ss">Mastered</small>
+                </div>
+                <div class="text-center">
+                    <div class="ss-title2">@roundsCompleted</div>
+                    <small class="text-secondary-ss">Rounds</small>
+                </div>
+            </div>
+            @if (sessionItems.Any())
+            {
+                <hr class="border-secondary" />
+                @foreach (var item in sessionItems)
+                {
+                    var iconClass = item.ReadyToRotateOut ? "bi-check-circle text-success" : item.QuizRecognitionStreak > 0 ? "bi-arrow-repeat text-warning" : "bi-x-circle text-danger";
+                    <div class="d-flex align-items-center gap-2 py-1">
+                        <i class="bi @iconClass"></i>
+                        <span class="ss-body1 fw-bold" style="color: var(--bs-primary);">@item.Word.TargetLanguageTerm</span>
+                        <span class="text-secondary-ss">→</span>
+                        <span class="ss-body1">@item.Word.NativeLanguageTerm</span>
+                    </div>
+                }
+            }
+        </div>
+        <button class="btn btn-ss-primary mt-4" @onclick="SetupNewRound">Continue</button>
+        <button class="btn btn-ss-secondary mt-2" @onclick="GoBack">Done</button>
+    </div>
+}
+else if (isBusy)
+{
+    <div class="d-flex justify-content-center p-5">
+        <div class="spinner-border text-primary" role="status"></div>
+    </div>
+}
+else if (currentItem != null)
+{
+    @* Term display — show the target language word *@
+    <div class="text-center my-4">
+        <h1 class="ss-display mb-2" style="color: var(--bs-primary);">@questionText</h1>
+
+        @* Audio & Image hint buttons *@
+        <div class="d-flex justify-content-center gap-3 mb-2">
+            <button class="btn btn-outline-secondary btn-sm rounded-circle"
+                    style="width: 44px; height: 44px;"
+                    title="Play audio"
+                    disabled="@isPlayingAudio"
+                    @onclick="PlayWordAudio">
+                <i class="bi @(isPlayingAudio ? "bi-volume-up-fill" : "bi-volume-up")"></i>
+            </button>
+            @if (!string.IsNullOrWhiteSpace(currentItem?.Word?.MnemonicImageUri))
+            {
+                <button class="btn btn-outline-secondary btn-sm rounded-circle"
+                        style="width: 44px; height: 44px;"
+                        title="@(showMnemonicImage ? "Hide image" : "Show image hint")"
+                        @onclick="ToggleMnemonicImage">
+                    <i class="bi @(showMnemonicImage ? "bi-eye-slash" : "bi-image")"></i>
+                </button>
+            }
+        </div>
+
+        @if (showMnemonicImage && !string.IsNullOrWhiteSpace(currentItem?.Word?.MnemonicImageUri))
+        {
+            <div class="mb-3">
+                <img src="@currentItem.Word.MnemonicImageUri" alt="Mnemonic hint"
+                     class="rounded shadow-sm" style="max-height: 160px; object-fit: contain;" />
+            </div>
+        }
+
+        @if (showAnswer)
+        {
+            <p class="ss-title2">@correctAnswer</p>
+        }
+    </div>
+
+    @* Feedback *@
+    @if (!string.IsNullOrEmpty(feedbackMessage))
+    {
+        <div class="alert @(isCorrect ? "alert-success" : "alert-danger") text-center py-2 mb-3">
+            @feedbackMessage
+        </div>
+    }
+
+    @* Input section *@
+    @if (userMode == "MultipleChoice")
+    {
+        @* @key on wrapper forces Blazor to destroy+recreate the entire container on turn change,
+           preventing iOS WebView from carrying touch-highlight state to new buttons *@
+        <div @key="@($"mc-turn-{currentTurnInRound}")" class="d-flex flex-column gap-2 mx-auto" style="max-width: 500px;">
+            @foreach (var option in choiceOptions)
+            {
+                var optCopy = option;
+                var bgClass = "";
+                var borderStyle = "";
+
+                if (showAnswer)
+                {
+                    if (optCopy == correctAnswer)
+                    {
+                        bgClass = "bg-success text-white";
+                        borderStyle = "border-color: var(--bs-success) !important;";
+                    }
+                    else if (optCopy == userGuess && optCopy != correctAnswer)
+                    {
+                        bgClass = "bg-danger text-white";
+                        borderStyle = "border-color: var(--bs-danger) !important;";
+                    }
+                }
+                else if (optCopy == userGuess)
+                {
+                    borderStyle = "border-color: var(--bs-primary) !important;";
+                    bgClass = "bg-opacity-10";
+                }
+
+                <button class="btn btn-outline-secondary quiz-choice-btn py-3 ss-title3 @bgClass"
+                        style="@borderStyle"
+                        disabled="@showAnswer"
+                        @onclick="() => SelectMultipleChoice(optCopy)">
+                    @optCopy
+                </button>
+            }
+        </div>
+    }
+    else
+    {
+        <form @onsubmit="SubmitTextInput" @onsubmit:preventDefault class="mx-auto" style="max-width: 500px;">
+            <label class="form-label text-secondary-ss">Type the translation</label>
+            <input type="text" class="form-control form-control-ss form-control-lg"
+                   @bind="userInput"
+                   disabled="@(showAnswer && !requireCorrectTyping)"
+                   placeholder="@(requireCorrectTyping ? "Type the correct answer to continue" : "Type your answer")" />
+        </form>
+    }
+
+    @* Next / Override buttons *@
+    @if (showAnswer && !requireCorrectTyping)
+    {
+        <div class="text-center mt-4">
+            <button class="btn btn-ss-primary px-5" @onclick="NextItem">Next <i class="bi bi-chevron-right ms-1"></i></button>
+        </div>
+    }
+    else if (showAnswer && requireCorrectTyping)
+    {
+        <div class="text-center mt-3">
+            <button class="btn btn-outline-success btn-sm" @onclick="OverrideAsCorrect">
+                <i class="bi bi-check2 me-1"></i>I was correct
+            </button>
+        </div>
+    }
+}
+else
+{
+    <div class="text-center p-5">
+        <p class="ss-body1 text-secondary-ss">No vocabulary loaded.</p>
+        <button class="btn btn-ss-secondary mt-3" @onclick="GoBack">Go Back</button>
+    </div>
+}
+</div> @* end activity-content *@
+
+@if (currentItem != null && !showSessionSummary)
+{
+    <div class="activity-footer d-flex justify-content-between align-items-center">
+        <span class="ss-body1 text-secondary-ss">@(currentTurnInRound + 1) / @TurnsPerRound</span>
+        <span class="badge bg-success rounded-pill px-3"><i class="bi bi-check-lg me-1"></i>@correctCount correct</span>
+    </div>
+}
+
+</div> @* end activity-page-wrapper *@
+
+@code {
+    [SupplyParameterFromQuery(Name = "resourceIds")]
+    public string? ResourceIdsParam { get; set; }
+
+    [SupplyParameterFromQuery(Name = "skillId")]
+    public string? SkillIdParam { get; set; }
+
+    [SupplyParameterFromQuery(Name = "planItemId")]
+    public string? PlanItemId { get; set; }
+
+    [Inject] private LearningResourceRepository ResourceRepo { get; set; } = default!;
+    [Inject] private VocabularyProgressService ProgressService { get; set; } = default!;
+    [Inject] private NavigationManager NavManager { get; set; } = default!;
+    [Inject] private ToastService Toast { get; set; } = default!;
+    [Inject] private ILogger<VocabQuiz> Logger { get; set; } = default!;
+    [Inject] private ElevenLabsSpeechService SpeechService { get; set; } = default!;
+    [Inject] private IAudioManager AudioManager { get; set; } = default!;
+    [Inject] private StreamHistoryRepository StreamHistoryRepo { get; set; } = default!;
+    [Inject] private SentenceStudio.Services.SpeechVoicePreferences VoicePrefs { get; set; } = default!;
+    [Inject] private SentenceStudio.Abstractions.IConnectivityService Connectivity { get; set; } = default!;
+    [Inject] private SentenceStudio.Abstractions.IFileSystemService FileSystemService { get; set; } = default!;
+    [Inject] private SentenceStudio.Services.VocabularyQuizPreferences QuizPrefs { get; set; } = default!;
+    [Inject] private SentenceStudio.Abstractions.IPreferencesService Preferences { get; set; } = default!;
+    [Inject] private IJSRuntime JS { get; set; } = default!;
+    [Inject] private SentenceStudio.Services.Progress.ProgressCacheService CacheService { get; set; } = default!;
+    [Inject] private SentenceStudio.Services.Progress.IProgressService PlanProgressService { get; set; } = default!;
+    [Inject] private SentenceStudio.Services.Timer.IActivityTimerService ActivityTimer { get; set; } = default!;
+
+    private const int ActiveWordCount = 10;
+    private const int TurnsPerRound = 10;
+
+    // State
+    private bool isBusy;
+    private bool showAnswer;
+    private bool isCorrect;
+    private bool showSessionSummary;
+    private bool requireCorrectTyping;
+    private bool isPlayingAudio;
+    private bool showMnemonicImage;
+    private IAudioPlayer? audioPlayer;
+    private CancellationTokenSource? autoAdvanceCts;
+    private string userInput = "";
+    private string userGuess = "";
+    private string userMode = "MultipleChoice";
+    private string questionText = "";
+    private string correctAnswer = "";
+    private string feedbackMessage = "";
+    private string[] choiceOptions = Array.Empty<string>();
+
+    private List<VocabularyQuizItem> vocabItems = new();
+    private List<VocabularyQuizItem> sessionItems = new();
+    private List<VocabularyQuizItem> pendingReplacements = new();
+    private List<VocabularyQuizItem> roundWordOrder = new();
+    private VocabularyQuizItem? currentItem;
+
+    private int currentTurnInRound;
+    private int roundsCompleted;
+    private int wordsMastered;
+    private int totalTurns;
+    private int correctCount;
+
+    private readonly Random random = new();
+    private System.Diagnostics.Stopwatch responseTimer = new();
+
+
+    protected override async Task OnInitializedAsync()
+    {
+        Logger.LogInformation("🎯 VocabQuiz initialized — planItemId={PlanItemId}", PlanItemId ?? "(none)");
+        if (!string.IsNullOrEmpty(PlanItemId))
+            ActivityTimer.StartSession("VocabularyReview", PlanItemId);
+        await LoadVocabulary();
+    }
+
+    private async Task LoadVocabulary()
+    {
+        isBusy = true;
+        try
+        {
+            var resourceIds = ParseResourceIds();
+            var allWords = new List<VocabularyWord>();
+
+            if (resourceIds.Length > 0)
+            {
+                foreach (var id in resourceIds)
+                {
+                    var resource = await ResourceRepo.GetResourceAsync(id);
+                    if (resource?.Vocabulary?.Any() == true)
+                        allWords.AddRange(resource.Vocabulary);
+                }
+            }
+            else
+            {
+                // No specific resources — load all user vocabulary (e.g. from daily plan fallback)
+                var words = await ResourceRepo.GetAllVocabularyWordsWithResourcesAsync();
+                allWords.AddRange(words);
+            }
+
+            if (!allWords.Any())
+            {
+                Toast.ShowWarning("No vocabulary found in the selected resources.");
+                isBusy = false;
+                return;
+            }
+
+            // Deduplicate
+            allWords = allWords
+                .Where(w => !string.IsNullOrWhiteSpace(w.NativeLanguageTerm) && !string.IsNullOrWhiteSpace(w.TargetLanguageTerm))
+                .GroupBy(w => w.Id).Select(g => g.First()).ToList();
+
+            // Get progress
+            var wordIds = allWords.Select(w => w.Id).ToList();
+            var progressDict = await ProgressService.GetProgressForWordsAsync(wordIds);
+
+            vocabItems = allWords.Select(word =>
+            {
+                var progress = progressDict.ContainsKey(word.Id) ? progressDict[word.Id]
+                    : new SentenceStudio.Shared.Models.VocabularyProgress
+                    {
+                        VocabularyWordId = word.Id, IsCompleted = false, MasteryScore = 0.0f,
+                        CurrentPhase = LearningPhase.Recognition, TotalAttempts = 0, CorrectAttempts = 0
+                    };
+                return new VocabularyQuizItem { Word = word, Progress = progress };
+            })
+            .Where(i => !(i.Progress?.IsCompleted ?? false))
+            .Where(i => !(i.Progress?.IsInGracePeriod ?? false))
+            .OrderBy(i => i.Progress?.MasteryScore ?? 0f)
+            .ThenBy(_ => Guid.NewGuid())
+            .Take(ActiveWordCount)
+            .ToList();
+
+            if (!vocabItems.Any())
+            {
+                Toast.ShowInfo("All vocabulary in this resource is mastered!");
+                isBusy = false;
+                return;
+            }
+
+            await SetupNewRound();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to load vocabulary");
+            Toast.ShowError($"Error loading vocabulary: {ex.Message}");
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task SetupNewRound()
+    {
+        showSessionSummary = false;
+
+        // Add pending replacements
+        foreach (var item in pendingReplacements)
+        {
+            if (vocabItems.Count < ActiveWordCount)
+                vocabItems.Add(item);
+        }
+        pendingReplacements.Clear();
+
+        if (!vocabItems.Any())
+        {
+            Toast.ShowSuccess("All words mastered! Session complete.");
+            GoBack();
+            return;
+        }
+
+        // Shuffle for round
+        roundWordOrder = vocabItems.OrderBy(_ => Guid.NewGuid()).ToList();
+        currentTurnInRound = 0;
+        await LoadCurrentItem();
+    }
+
+    private async Task LoadCurrentItem()
+    {
+        if (currentTurnInRound >= roundWordOrder.Count || currentTurnInRound >= TurnsPerRound)
+        {
+            // Round complete
+            roundsCompleted++;
+            await HandleMasteredWords();
+
+            sessionItems = vocabItems.ToList();
+            showSessionSummary = true;
+            return;
+        }
+
+        currentItem = roundWordOrder[currentTurnInRound];
+        questionText = currentItem.Word.TargetLanguageTerm ?? "";
+        correctAnswer = currentItem.Word.NativeLanguageTerm ?? "";
+        userInput = "";
+        userGuess = "";
+        showAnswer = false;
+        feedbackMessage = "";
+        isCorrect = false;
+        requireCorrectTyping = false;
+
+        // Determine mode
+        userMode = (currentItem.IsPromotedInQuiz || (currentItem.Progress?.MasteryScore ?? 0f) >= 0.50f)
+            ? "Text" : "MultipleChoice";
+
+        if (userMode == "MultipleChoice")
+        {
+            choiceOptions = GenerateChoiceOptions(currentItem);
+        }
+
+        responseTimer.Restart();
+    }
+
+    private string[] GenerateChoiceOptions(VocabularyQuizItem item)
+    {
+        var options = vocabItems
+            .Where(i => i != item)
+            .Select(i => i.Word.NativeLanguageTerm ?? "")
+            .Where(t => !string.IsNullOrEmpty(t))
+            .OrderBy(_ => Guid.NewGuid())
+            .Take(3)
+            .ToList();
+
+        options.Add(correctAnswer);
+        return options.OrderBy(_ => Guid.NewGuid()).ToArray();
+    }
+
+    private async Task SelectMultipleChoice(string option)
+    {
+        if (showAnswer) return;
+        userGuess = option;
+        await CheckAnswer();
+    }
+
+    private async Task SubmitTextInput()
+    {
+        if (requireCorrectTyping)
+            await NextItem();
+        else
+            await CheckAnswer();
+    }
+
+    private async Task CheckAnswer()
+    {
+        if (currentItem == null) return;
+        responseTimer.Stop();
+
+        string answer = userMode == "MultipleChoice" ? userGuess : userInput;
+        if (string.IsNullOrWhiteSpace(answer)) return;
+
+        isCorrect = string.Equals(answer.Trim(), correctAnswer.Trim(), StringComparison.OrdinalIgnoreCase);
+        showAnswer = true;
+
+        // Update streaks
+        if (userMode == "MultipleChoice")
+        {
+            if (isCorrect) currentItem.QuizRecognitionStreak++;
+            else currentItem.QuizRecognitionStreak = 0;
+        }
+        else
+        {
+            if (isCorrect) currentItem.QuizProductionStreak++;
+            else currentItem.QuizProductionStreak = 0;
+        }
+
+        feedbackMessage = isCorrect ? "Correct!" : $"The answer is: {correctAnswer}";
+
+        // Record attempt
+        try
+        {
+            var activeUserId = Preferences.Get("active_profile_id", "");
+            var updatedProgress = await ProgressService.RecordAttemptAsync(new VocabularyAttempt
+            {
+                VocabularyWordId = currentItem.Word.Id,
+                UserId = activeUserId,
+                Activity = "VocabularyQuiz",
+                InputMode = userMode,
+                WasCorrect = isCorrect,
+                DifficultyWeight = userMode == "Text" ? 1.5f : 1.0f,
+                ContextType = "Isolated",
+                UserInput = answer,
+                ExpectedAnswer = correctAnswer,
+                ResponseTimeMs = (int)responseTimer.ElapsedMilliseconds
+            });
+
+            // Handle verification probe for Familiar words
+            if (updatedProgress.IsFamiliar)
+            {
+                await ProgressService.HandleVerificationProbeResultAsync(
+                    currentItem.Word.Id, activeUserId, isCorrect);
+                if (isCorrect)
+                    Toast.ShowSuccess("Confirmed! This one is solid.");
+                else
+                    Toast.ShowInfo("This one is tricky in context. A few more reps will help.");
+            }
+
+            CacheService.InvalidateVocabSummary();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to record attempt");
+        }
+
+        totalTurns++;
+        if (isCorrect) correctCount++;
+
+        if (!isCorrect && userMode == "Text")
+        {
+            requireCorrectTyping = true;
+            userInput = "";
+        }
+
+        // Auto-advance after showing the answer (skip if user must retype)
+        if (!requireCorrectTyping)
+        {
+            autoAdvanceCts?.Cancel();
+            autoAdvanceCts = new CancellationTokenSource();
+            var token = autoAdvanceCts.Token;
+            _ = InvokeAsync(async () =>
+            {
+                try
+                {
+                    await Task.Delay(QuizPrefs.AutoAdvanceDuration, token);
+                    if (!token.IsCancellationRequested)
+                    {
+                        await NextItem();
+                        StateHasChanged();
+                    }
+                }
+                catch (TaskCanceledException) { }
+            });
+        }
+    }
+
+    private async Task NextItem()
+    {
+        autoAdvanceCts?.Cancel();
+        currentTurnInRound++;
+        requireCorrectTyping = false;
+        showMnemonicImage = false;
+        await LoadCurrentItem();
+    }
+
+    private async Task OverrideAsCorrect()
+    {
+        autoAdvanceCts?.Cancel();
+        isCorrect = true;
+        requireCorrectTyping = false;
+        feedbackMessage = "Marked correct ✓";
+
+        // Fix streaks
+        if (userMode == "MultipleChoice")
+            currentItem.QuizRecognitionStreak++;
+        else
+            currentItem.QuizProductionStreak++;
+
+        // Re-record as correct
+        try
+        {
+            var activeUserId = Preferences.Get("active_profile_id", "");
+            await ProgressService.RecordAttemptAsync(new VocabularyAttempt
+            {
+                VocabularyWordId = currentItem.Word.Id,
+                UserId = activeUserId,
+                Activity = "VocabularyQuiz",
+                InputMode = userMode,
+                WasCorrect = true,
+                DifficultyWeight = userMode == "Text" ? 1.5f : 1.0f,
+                ContextType = "Isolated",
+                UserInput = userMode == "MultipleChoice" ? userGuess : userInput,
+                ExpectedAnswer = correctAnswer,
+                ResponseTimeMs = 0
+            });
+            CacheService.InvalidateVocabSummary();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to record override attempt");
+        }
+
+        correctCount++;
+        StateHasChanged();
+
+        // Auto-advance after override
+        autoAdvanceCts = new CancellationTokenSource();
+        var token = autoAdvanceCts.Token;
+        _ = InvokeAsync(async () =>
+        {
+            try
+            {
+                await Task.Delay(QuizPrefs.AutoAdvanceDuration, token);
+                if (!token.IsCancellationRequested)
+                {
+                    await NextItem();
+                    StateHasChanged();
+                }
+            }
+            catch (TaskCanceledException) { }
+        });
+    }
+
+    private async Task HandleMasteredWords()
+    {
+        var mastered = vocabItems.Where(i => i.ReadyToRotateOut).ToList();
+        foreach (var item in mastered)
+        {
+            vocabItems.Remove(item);
+            wordsMastered++;
+        }
+    }
+
+    private string[] ParseResourceIds()
+    {
+        if (string.IsNullOrEmpty(ResourceIdsParam)) return Array.Empty<string>();
+        return ResourceIdsParam.Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Where(s => !string.IsNullOrWhiteSpace(s)).ToArray();
+    }
+
+    private void GoBack()
+    {
+        if (ActivityTimer.IsActive) { ActivityTimer.Pause(); ActivityTimer.StopSession(); }
+        NavManager.NavigateTo("/");
+    }
+
+    private void ToggleMnemonicImage() => showMnemonicImage = !showMnemonicImage;
+
+    private async Task PlayWordAudio()
+    {
+        if (currentItem?.Word == null || isPlayingAudio) return;
+        isPlayingAudio = true;
+
+        try
+        {
+            var text = currentItem.Word.TargetLanguageTerm;
+            if (string.IsNullOrWhiteSpace(text)) return;
+
+            var voiceId = VoicePrefs.VoiceId;
+            var cached = await StreamHistoryRepo.GetStreamHistoryByPhraseAndVoiceAsync(text, voiceId);
+            Stream audioStream;
+
+            if (cached != null && !string.IsNullOrEmpty(cached.AudioFilePath) && File.Exists(cached.AudioFilePath))
+            {
+                audioStream = File.OpenRead(cached.AudioFilePath);
+            }
+            else if (Connectivity.IsInternetAvailable)
+            {
+                audioStream = await SpeechService.TextToSpeechAsync(text, voiceId, 0.5f, 0.75f, 0.85f);
+
+                var cacheDir = Path.Combine(FileSystemService.AppDataDirectory, "AudioCache");
+                Directory.CreateDirectory(cacheDir);
+                var filePath = Path.Combine(cacheDir, $"word_{Guid.NewGuid()}.mp3");
+                using (var fs = File.Create(filePath)) { await audioStream.CopyToAsync(fs); }
+
+                await StreamHistoryRepo.SaveStreamHistoryAsync(new StreamHistory
+                {
+                    Phrase = text, VoiceId = voiceId, AudioFilePath = filePath,
+                    CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow
+                });
+
+                audioStream = File.OpenRead(filePath);
+            }
+            else
+            {
+                Toast.ShowWarning("Audio unavailable offline.");
+                return;
+            }
+
+            audioPlayer?.Stop();
+            audioPlayer?.Dispose();
+            audioPlayer = AudioManager.CreatePlayer(audioStream);
+            if (audioPlayer != null)
+            {
+                audioPlayer.Play();
+            }
+            else
+            {
+                // JS interop fallback for server-side Blazor (WebApp)
+                audioStream.Position = 0;
+                using var ms = new MemoryStream();
+                await audioStream.CopyToAsync(ms);
+                var base64 = Convert.ToBase64String(ms.ToArray());
+                await JS.InvokeVoidAsync("audioInterop.playFromBase64", base64, "audio/mpeg");
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to play word audio");
+        }
+        finally
+        {
+            isPlayingAudio = false;
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        if (ActivityTimer.IsActive) { ActivityTimer.Pause(); ActivityTimer.StopSession(); }
+        autoAdvanceCts?.Cancel();
+        autoAdvanceCts?.Dispose();
+        audioPlayer?.Stop();
+        audioPlayer?.Dispose();
+        audioPlayer = null;
+        return ValueTask.CompletedTask;
+    }
+}

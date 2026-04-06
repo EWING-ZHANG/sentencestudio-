@@ -1,0 +1,126 @@
+@using Microsoft.AspNetCore.Components.Routing
+@inject NavigationManager Nav
+@inject NavigationMemoryService NavMemory
+@inject SentenceStudio.Abstractions.IPreferencesService Preferences
+@inject IAppState AppState
+@inject SentenceStudio.Services.Progress.ProgressCacheService CacheService
+@inject IJSRuntime JS
+@implements IDisposable
+
+<nav class="nav nav-ss flex-column gap-2">
+    <div class="nav-ss__brand">
+        <div class="nav-ss__brand-mark">
+            <i class="bi bi-stars"></i>
+        </div>
+        <div class="nav-ss__brand-copy">
+            <div class="nav-ss__brand-title">SentenceStudio</div>
+            <div class="nav-ss__brand-subtitle">Calm AI language practice</div>
+        </div>
+    </div>
+
+    <div class="nav-ss__section-label">Practice</div>
+    @foreach (var item in _topItems)
+    {
+        var key = item.Key;
+        <a class="nav-link nav-link-ss rounded-4 px-3 py-3 @(NavMemory.IsSectionActive(key) ? "active" : "")"
+           href="" @onclick="() => NavigateToSection(key)" @onclick:preventDefault title="@item.Label">
+            <span class="nav-link-ss__icon">
+                <i class="bi @item.Icon"></i>
+            </span>
+            <span class="nav-label">@item.Label</span>
+        </a>
+    }
+
+    <div class="nav-ss__divider"></div>
+    <div class="nav-ss__section-label">Account</div>
+
+    @foreach (var item in _bottomItems)
+    {
+        var key = item.Key;
+        <a class="nav-link nav-link-ss rounded-4 px-3 py-3 @(NavMemory.IsSectionActive(key) ? "active" : "")"
+           href="" @onclick="() => NavigateToSection(key)" @onclick:preventDefault title="@item.Label">
+            <span class="nav-link-ss__icon">
+                <i class="bi @item.Icon"></i>
+            </span>
+            <span class="nav-label">@item.Label</span>
+        </a>
+    }
+
+    <button type="button" class="nav-link nav-link-ss nav-link-ss--danger rounded-4 px-3 py-3 text-start"
+            @onclick="Logout" title="Logout">
+        <span class="nav-link-ss__icon">
+            <i class="bi bi-box-arrow-left"></i>
+        </span>
+        <span class="nav-label">Logout</span>
+    </button>
+</nav>
+
+@code {
+    private record NavItem(string Key, string Icon, string Label);
+
+    private static readonly NavItem[] _topItems =
+    [
+        new("dashboard", "bi-house-door", "Dashboard"),
+        new("resources", "bi-book", "Learning Resources"),
+        new("vocabulary", "bi-card-text", "Vocabulary"),
+        new("minimal-pairs", "bi-soundwave", "Minimal Pairs"),
+        new("skills", "bi-bullseye", "Skills"),
+        new("import", "bi-box-arrow-in-down", "Import"),
+    ];
+
+    private static readonly NavItem[] _bottomItems =
+    [
+        new("profile", "bi-person", "Profile"),
+        new("settings", "bi-gear", "Settings"),
+    ];
+
+    protected override void OnInitialized()
+    {
+        Nav.LocationChanged += OnLocationChanged;
+    }
+
+    private async Task NavigateToSection(string sectionKey)
+    {
+        var route = NavMemory.GetSectionRoute(sectionKey);
+        Nav.NavigateTo(route);
+        await CloseOffcanvas();
+    }
+
+    private void Logout()
+    {
+        // Clear all caches to prevent stale cross-user data
+        CacheService.InvalidateAll();
+
+        // Clear auth state
+        Preferences.Set("app_is_authenticated", false);
+        Preferences.Remove("active_profile_id");
+        AppState.CurrentUserProfile = null;
+
+        // On web, navigate to server sign-out endpoint to clear the auth cookie.
+        // On mobile (MAUI), no server endpoint exists — navigate to /auth directly.
+        // forceLoad:true ensures a full HTTP request on web (hits the server endpoint)
+        // and a full webview reload on mobile (resets Blazor circuit).
+        var baseUri = Nav.BaseUri;
+        var isWeb = !baseUri.StartsWith("app://") && !baseUri.Contains("0.0.0.0");
+        Nav.NavigateTo(isWeb ? "/account-action/SignOut" : "/auth", forceLoad: true);
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        InvokeAsync(StateHasChanged);
+    }
+
+    private async Task CloseOffcanvas()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("eval", "bootstrap.Offcanvas.getInstance(document.getElementById('mobileNav'))?.hide()");
+        }
+        catch { /* ignore on desktop where offcanvas doesn't exist */ }
+    }
+
+    public void Dispose()
+    {
+        Nav.LocationChanged -= OnLocationChanged;
+    }
+}

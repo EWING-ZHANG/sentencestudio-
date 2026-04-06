@@ -1,0 +1,1474 @@
+@page "/vocabulary"
+@attribute [Authorize]
+@using SentenceStudio.Models
+@using SentenceStudio.Shared.Models
+@using SentenceStudio.Data
+@using SentenceStudio.Services
+
+<PageHeader Title="Vocabulary">
+    <ToolbarActions>
+        <button class="btn btn-sm btn-icon text-primary-ss d-md-none"
+                data-bs-toggle="offcanvas" data-bs-target="#vocabFilterPanel">
+            <i class="bi @(HasActiveFilters ? "bi-funnel-fill" : "bi-funnel")" style="font-size: 1.25rem;"></i>
+        </button>
+    </ToolbarActions>
+    <PrimaryActions>
+        <button class="btn btn-ss-primary" @onclick="AddWord">
+            <i class="bi bi-plus-lg me-1"></i> Add Word
+        </button>
+    </PrimaryActions>
+    <SecondaryActions>
+        <li><button class="dropdown-item" @onclick="AddWord"><i class="bi bi-plus-lg me-2"></i>Add Word</button></li>
+        <li><hr class="dropdown-divider"></li>
+        <li><button class="dropdown-item" @onclick="FindDuplicates"><i class="bi bi-files me-2"></i>Find Duplicates</button></li>
+        <li><button class="dropdown-item" @onclick="PopulateLemmas"><i class="bi bi-book me-2"></i>Populate Lemmas</button></li>
+        <li><button class="dropdown-item" @onclick="FixSwappedLanguages"><i class="bi bi-arrow-left-right me-2"></i>Fix Swapped Languages</button></li>
+        <li><button class="dropdown-item" @onclick="AssignOrphanedWords"><i class="bi bi-box-arrow-in-right me-2"></i>Assign Orphaned Words</button></li>
+        <li><hr class="dropdown-divider"></li>
+        <li><button class="dropdown-item" @onclick="EnterBulkEditMode"><i class="bi bi-check2-square me-2"></i>Bulk Edit Status</button></li>
+    </SecondaryActions>
+</PageHeader>
+
+@if (isLoading)
+{
+    <div class="d-flex justify-content-center p-5">
+        <div class="spinner-border text-primary" role="status"></div>
+    </div>
+}
+else
+{
+    @* Stats bar — hidden on mobile *@
+    <div class="d-none d-md-flex gap-3 mb-3 overflow-auto flex-nowrap align-items-center" style="-webkit-overflow-scrolling: touch;">
+        <span class="badge bg-dark rounded-pill flex-shrink-0">@filteredWords.Count of @statTotal</span>
+        <span class="badge bg-secondary rounded-pill flex-shrink-0">Unknown: @statUnknown</span>
+        <span class="badge bg-primary rounded-pill flex-shrink-0">Learning: @statLearning</span>
+        <span class="badge bg-warning text-dark rounded-pill flex-shrink-0">Familiar: @statFamiliar</span>
+        <span class="badge bg-success rounded-pill flex-shrink-0">Known: @statKnown</span>
+        <div class="ms-auto btn-group btn-group-sm flex-shrink-0" role="group">
+            <button class="btn @(viewMode == "grid" ? "btn-secondary" : "btn-outline-secondary")" @onclick='() => SetViewMode("grid")' title="Grid view">
+                <i class="bi bi-grid-3x3-gap"></i>
+            </button>
+            <button class="btn @(viewMode == "list" ? "btn-secondary" : "btn-outline-secondary")" @onclick='() => SetViewMode("list")' title="List view">
+                <i class="bi bi-list-ul"></i>
+            </button>
+        </div>
+    </div>
+
+    @if (isBulkEditMode)
+    {
+        <div class="d-flex flex-wrap gap-2 mb-3 align-items-center bg-body-tertiary rounded p-2 border">
+            <span class="fw-semibold">@selectedWordIds.Count selected</span>
+            <select class="form-select form-select-sm" style="max-width:160px;" @bind="bulkStatus">
+                <option value="">Set Status...</option>
+                <option value="Unknown">Unknown</option>
+                <option value="Learning">Learning</option>
+                <option value="Familiar">Familiar</option>
+            </select>
+            <button class="btn btn-sm btn-primary" disabled="@(selectedWordIds.Count == 0 || string.IsNullOrEmpty(bulkStatus) || isBulkSaving)" @onclick="SaveBulkStatus">
+                @if (isBulkSaving)
+                {
+                    <span class="spinner-border spinner-border-sm me-1"></span>
+                }
+                Save
+            </button>
+            <button class="btn btn-sm btn-outline-secondary" @onclick="ExitBulkEditMode" disabled="@isBulkSaving">Cancel</button>
+            <div class="w-100 d-flex gap-2 d-md-inline-flex w-md-auto">
+                <button class="btn btn-sm btn-outline-secondary" @onclick="SelectAll">Select All</button>
+                <button class="btn btn-sm btn-outline-secondary" @onclick="SelectNone">Select None</button>
+            </div>
+        </div>
+    }
+
+    @* Unified search bar with filter syntax *@
+    <div class="d-flex gap-2 mb-2">
+        <div class="flex-grow-1 position-relative">
+            <input type="text" class="form-control form-control-ss"
+                   placeholder="Search... (try tag:clothing status:learning resource:'Starter')"
+                   @bind="searchQuery" @bind:event="oninput" @bind:after="OnSearchChanged" />
+
+            @* Autocomplete dropdown *@
+            @if (showAutocomplete && autocompleteSuggestions.Count > 0)
+            {
+                <div class="dropdown-menu show w-100 shadow-sm" style="max-height: 250px; overflow-y: auto;">
+                    @foreach (var suggestion in autocompleteSuggestions)
+                    {
+                        <button class="dropdown-item d-flex justify-content-between" @onclick="() => AcceptSuggestion(suggestion)">
+                            <span>
+                                <span class="badge @GetFilterTypeBadgeClass(suggestion.Type) me-1">@suggestion.Type</span>
+                                @suggestion.DisplayText
+                            </span>
+                            @if (suggestion.Count.HasValue)
+                            {
+                                <small class="text-secondary-ss">@suggestion.Count</small>
+                            }
+                        </button>
+                    }
+                </div>
+            }
+        </div>
+
+        @if (HasActiveFilters)
+        {
+            <button class="btn btn-ss-secondary" @onclick="ClearFilters" title="Clear all filters">
+                <i class="bi bi-x-lg"></i>
+            </button>
+        }
+    </div>
+
+    @* Active filter chips — hidden on mobile *@
+    @if (parsedQuery?.Filters.Count > 0)
+    {
+        <div class="d-none d-md-flex gap-2 mb-3 flex-wrap">
+            @foreach (var filter in parsedQuery.Filters)
+            {
+                <span class="badge @GetFilterTypeBadgeClass(filter.Type) d-flex align-items-center gap-1 py-2 px-3"
+                      style="font-size: 0.85rem;">
+                    <i class="@GetFilterTypeIcon(filter.Type)"></i>
+                    @filter.Type:@filter.Value
+                    <button class="btn-close btn-close-white ms-1" style="font-size: 0.5rem;"
+                            @onclick="() => RemoveFilter(filter)" @onclick:stopPropagation="true"></button>
+                </span>
+            }
+        </div>
+    }
+
+    @* Dropdown filter shortcuts — selecting writes into the search query (hidden on mobile, shown md+) *@
+    <div class="d-none d-md-flex gap-2 mb-4 flex-wrap">
+        <select class="form-select form-control-ss" style="max-width: 160px;"
+                value="@CurrentAssociation" @onchange="OnAssociationDropdown">
+            <option value="">All Words</option>
+            <option value="associated">Associated</option>
+            <option value="orphaned">Orphaned</option>
+        </select>
+
+        <select class="form-select form-control-ss" style="max-width: 160px;"
+                value="@CurrentStatus" @onchange="OnStatusDropdown">
+            <option value="">All Status</option>
+            <option value="known">Known</option>
+            <option value="familiar">Familiar</option>
+            <option value="learning">Learning</option>
+            <option value="unknown">Unknown</option>
+        </select>
+
+        @if (availableResources.Count > 0)
+        {
+            <select class="form-select form-control-ss" style="max-width: 220px;"
+                    value="@CurrentResource" @onchange="OnResourceDropdown">
+                <option value="">All Resources</option>
+                @foreach (var r in availableResources)
+                {
+                    <option value="@r.Title">@TruncateTitle(r.Title, 30)</option>
+                }
+            </select>
+        }
+
+        @if (availableTags.Count > 0)
+        {
+            <select class="form-select form-control-ss" style="max-width: 160px;"
+                    value="@CurrentTag" @onchange="OnTagDropdown">
+                <option value="">All Tags</option>
+                @foreach (var tag in availableTags)
+                {
+                    <option value="@tag">@tag</option>
+                }
+            </select>
+        }
+
+        @if (availableLemmas.Count > 0)
+        {
+            <select class="form-select form-control-ss" style="max-width: 160px;"
+                    value="@CurrentLemma" @onchange="OnLemmaDropdown">
+                <option value="">All Lemmas</option>
+                @foreach (var lemma in availableLemmas)
+                {
+                    <option value="@lemma">@lemma</option>
+                }
+            </select>
+        }
+
+        @if (availableLanguages.Count > 0)
+        {
+            <select class="form-select form-control-ss" style="max-width: 160px;"
+                    value="@CurrentLanguage" @onchange="OnLanguageDropdown">
+                <option value="">All Languages</option>
+                @foreach (var lang in availableLanguages)
+                {
+                    <option value="@lang">@lang</option>
+                }
+            </select>
+        }
+
+        <select class="form-select form-control-ss" style="max-width: 180px;"
+                value="@CurrentEncoding" @onchange="OnEncodingDropdown">
+            <option value="">All Encoding</option>
+            <option value="strong">Strong</option>
+            <option value="good">Good</option>
+            <option value="basic">Basic</option>
+        </select>
+    </div>
+
+    @* Mobile filter offcanvas — slides up from bottom on small screens *@
+    <div class="offcanvas offcanvas-bottom offcanvas-ss d-md-none" tabindex="-1"
+         id="vocabFilterPanel" aria-labelledby="vocabFilterPanelLabel"
+         style="height: auto; max-height: 85vh; border-radius: 1rem 1rem 0 0;">
+        <div class="offcanvas-header border-bottom">
+            <h5 class="offcanvas-title" id="vocabFilterPanelLabel">
+                <i class="bi bi-funnel me-2"></i>Filters
+                @if (ActiveFilterCount > 0)
+                {
+                    <span class="badge bg-primary ms-2">@ActiveFilterCount</span>
+                }
+            </h5>
+            <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
+        </div>
+        <div class="offcanvas-body">
+            <div class="d-flex flex-column gap-3">
+                <div>
+                    <label class="form-label fw-semibold">Association</label>
+                    <select class="form-select form-control-ss"
+                            value="@CurrentAssociation" @onchange="OnAssociationDropdown">
+                        <option value="">All Words</option>
+                        <option value="associated">Associated</option>
+                        <option value="orphaned">Orphaned</option>
+                    </select>
+                </div>
+
+                <div>
+                    <label class="form-label fw-semibold">Status</label>
+                    <select class="form-select form-control-ss"
+                            value="@CurrentStatus" @onchange="OnStatusDropdown">
+                        <option value="">All Status</option>
+                        <option value="known">Known</option>
+                        <option value="familiar">Familiar</option>
+                        <option value="learning">Learning</option>
+                        <option value="unknown">Unknown</option>
+                    </select>
+                </div>
+
+                @if (availableResources.Count > 0)
+                {
+                    <div>
+                        <label class="form-label fw-semibold">Resource</label>
+                        <select class="form-select form-control-ss"
+                                value="@CurrentResource" @onchange="OnResourceDropdown">
+                            <option value="">All Resources</option>
+                            @foreach (var r in availableResources)
+                            {
+                                <option value="@r.Title">@TruncateTitle(r.Title, 40)</option>
+                            }
+                        </select>
+                    </div>
+                }
+
+                @if (availableTags.Count > 0)
+                {
+                    <div>
+                        <label class="form-label fw-semibold">Tag</label>
+                        <select class="form-select form-control-ss"
+                                value="@CurrentTag" @onchange="OnTagDropdown">
+                            <option value="">All Tags</option>
+                            @foreach (var tag in availableTags)
+                            {
+                                <option value="@tag">@tag</option>
+                            }
+                        </select>
+                    </div>
+                }
+
+                @if (availableLemmas.Count > 0)
+                {
+                    <div>
+                        <label class="form-label fw-semibold">Lemma</label>
+                        <select class="form-select form-control-ss"
+                                value="@CurrentLemma" @onchange="OnLemmaDropdown">
+                            <option value="">All Lemmas</option>
+                            @foreach (var lemma in availableLemmas)
+                            {
+                                <option value="@lemma">@lemma</option>
+                            }
+                        </select>
+                    </div>
+                }
+
+                @if (availableLanguages.Count > 0)
+                {
+                    <div>
+                        <label class="form-label fw-semibold">Language</label>
+                        <select class="form-select form-control-ss"
+                                value="@CurrentLanguage" @onchange="OnLanguageDropdown">
+                            <option value="">All Languages</option>
+                            @foreach (var lang in availableLanguages)
+                            {
+                                <option value="@lang">@lang</option>
+                            }
+                        </select>
+                    </div>
+                }
+
+                <div>
+                    <label class="form-label fw-semibold">Encoding Strength</label>
+                    <select class="form-select form-control-ss"
+                            value="@CurrentEncoding" @onchange="OnEncodingDropdown">
+                        <option value="">All Encoding</option>
+                        <option value="strong">Strong</option>
+                        <option value="good">Good</option>
+                        <option value="basic">Basic</option>
+                    </select>
+                </div>
+            </div>
+
+            @if (HasActiveFilters)
+            {
+                <div class="mt-4 pt-3 border-top">
+                    <button class="btn btn-ss-secondary w-100" @onclick="ClearFilters">
+                        <i class="bi bi-x-lg me-1"></i> Clear All Filters
+                    </button>
+                </div>
+            }
+        </div>
+    </div>
+
+    @if (showCleanupPanel)
+    {
+        <div class="card mb-4">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <h6 class="mb-0">@cleanupTitle</h6>
+                <button class="btn btn-sm btn-outline-secondary" @onclick="CloseCleanupPanel">
+                    <i class="bi bi-x-lg"></i>
+                </button>
+            </div>
+            <div class="card-body">
+                @if (isCleanupRunning)
+                {
+                    <div class="d-flex align-items-center gap-2 mb-3">
+                        <div class="spinner-border spinner-border-sm" role="status"></div>
+                        <span>@cleanupStatus</span>
+                    </div>
+                    @if (cleanupTotal > 0)
+                    {
+                        <div class="progress mb-2" style="height: 20px;">
+                            <div class="progress-bar" role="progressbar"
+                                 style="width: @((cleanupProgress * 100.0 / cleanupTotal).ToString("F0"))%"
+                                 aria-valuenow="@cleanupProgress" aria-valuemin="0" aria-valuemax="@cleanupTotal">
+                                @cleanupProgress / @cleanupTotal
+                            </div>
+                        </div>
+                    }
+                }
+
+                @if (showDuplicatePanel)
+                {
+                    <div class="mb-3">
+                        <p>Found <strong>@duplicateGroups.Count</strong> groups of duplicate words (@duplicateGroups.Sum(g => g.Words.Count - 1) extra records).</p>
+                        <button class="btn btn-primary btn-sm me-2" @onclick="AutoMergeAllDuplicates" disabled="@isCleanupRunning">
+                            Auto-merge All
+                        </button>
+                    </div>
+
+                    <div class="list-group" style="max-height: 400px; overflow-y: auto;">
+                        @foreach (var group in duplicateGroups)
+                        {
+                            <div class="list-group-item">
+                                <div class="d-flex justify-content-between align-items-start">
+                                    <div>
+                                        <strong>@group.NormalizedTerm</strong>
+                                        <span class="badge bg-secondary ms-2">@group.Words.Count copies</span>
+                                    </div>
+                                </div>
+                                <div class="mt-2">
+                                    @foreach (var wordInfo in group.Words)
+                                    {
+                                        <div class="d-flex align-items-center gap-2 py-1">
+                                            <small class="text-muted">@wordInfo.Word.NativeLanguageTerm</small>
+                                            <span class="badge bg-info">@wordInfo.ResourceCount resources</span>
+                                            <span class="badge bg-secondary">@(wordInfo.EncodingScore >= 0.67 ? "Strong" : wordInfo.EncodingScore >= 0.34 ? "Good" : "Basic")</span>
+                                            <small class="text-muted">ID: @wordInfo.Word.Id[..8]...</small>
+                                        </div>
+                                    }
+                                </div>
+                                <button class="btn btn-sm btn-outline-primary mt-1"
+                                        @onclick="() => MergeDuplicateGroup(group)" disabled="@isCleanupRunning">
+                                    Merge (keep best)
+                                </button>
+                            </div>
+                        }
+                    </div>
+                }
+
+                @if (cleanupResults.Count > 0 && !isCleanupRunning)
+                {
+                    <div class="mt-3">
+                        @foreach (var result in cleanupResults)
+                        {
+                            <div class="alert alert-info py-2 mb-1">@result</div>
+                        }
+                    </div>
+                }
+            </div>
+        </div>
+    }
+
+    @if (filteredWords.Count == 0)
+    {
+        <div class="text-center p-5">
+            <p class="ss-body1 text-secondary-ss mb-4">
+                @(allWords.Count > 0 ? "No words match the current filter." : "No vocabulary words yet.")
+            </p>
+            @if (allWords.Count == 0)
+            {
+                <button class="btn btn-ss-primary" @onclick="AddWord">Add Your First Word</button>
+            }
+        </div>
+    }
+    else
+    {
+        @if (viewMode == "grid")
+        {
+        <div style="height: calc(100vh - 380px); overflow-y: auto;">
+            <Virtualize Items="filteredWords" Context="item">
+                <div class="row g-3 mb-3">
+                    <div class="col-12 col-md-6 col-lg-4">
+                        <div class="card card-ss p-3" role="button" @onclick="() => OnCardClick(item)">
+                            @if (isBulkEditMode)
+                            {
+                                <div class="form-check mb-2">
+                                    <input class="form-check-input" type="checkbox" checked="@(selectedWordIds.Contains(item.Word.Id))" @onclick:stopPropagation="true" @onchange="() => ToggleWordSelection(item.Word.Id)" />
+                                </div>
+                            }
+                            <div class="d-flex justify-content-between align-items-start">
+                                <div class="flex-grow-1 overflow-hidden">
+                                    <h6 class="ss-title3 mb-1">@(item.Word.TargetLanguageTerm ?? "")</h6>
+                                    <span class="ss-body2 text-secondary-ss">@(item.Word.NativeLanguageTerm ?? "")</span>
+                                </div>
+                                <div class="d-flex gap-1 flex-shrink-0 align-items-center">
+                                    <span class="badge @GetEncodingBadgeClass(item)">@item.EncodingLabel</span>
+                                    @if (item.IsKnown)
+                                    {
+                                        <span class="badge bg-success" title="Mastered through practice and verified">Known</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="badge @GetStatusBadgeClass(item)" title="@GetStatusTooltip(item)">@item.StatusText</span>
+                                    }
+                                </div>
+                            </div>
+                            <div class="mt-2 d-flex gap-2 flex-wrap">
+                                @if (item.IsOrphaned)
+                                {
+                                    <small class="text-warning"><i class="bi bi-exclamation-triangle"></i> Orphaned</small>
+                                }
+                                else
+                                {
+                                    <small class="text-secondary-ss"><i class="bi bi-book me-1"></i>@item.AssociatedResources.Count resource(s)</small>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(item.Word.Lemma))
+                                {
+                                    <small class="text-secondary-ss"><i class="bi bi-braces me-1"></i>@item.Word.Lemma</small>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(item.Word.Tags))
+                                {
+                                    @foreach (var tag in item.Word.Tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(3))
+                                    {
+                                        <span class="badge bg-secondary bg-opacity-50 fw-normal">@tag</span>
+                                    }
+                                }
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </Virtualize>
+        </div>
+        }
+        else
+        {
+        <div style="height: calc(100vh - 380px); overflow-y: auto;">
+            <div class="list-group">
+                <Virtualize Items="filteredWords" Context="item">
+                    <button class="list-group-item list-group-item-action d-flex align-items-center gap-3 py-2" @onclick="() => OnCardClick(item)">
+                        @if (isBulkEditMode)
+                        {
+                            <input class="form-check-input me-1 flex-shrink-0" type="checkbox" checked="@(selectedWordIds.Contains(item.Word.Id))" @onclick:stopPropagation="true" @onchange="() => ToggleWordSelection(item.Word.Id)" />
+                        }
+                        <span class="fw-semibold" style="min-width:140px;">@(item.Word.TargetLanguageTerm ?? "")</span>
+                        <span class="text-secondary-ss flex-grow-1">@(item.Word.NativeLanguageTerm ?? "")</span>
+                        <span class="badge @GetEncodingBadgeClass(item)">@item.EncodingLabel</span>
+                        @if (item.IsKnown)
+                        {
+                            <span class="badge bg-success">Known</span>
+                        }
+                        else
+                        {
+                            <span class="badge @GetStatusBadgeClass(item)">@item.StatusText</span>
+                        }
+                    </button>
+                </Virtualize>
+            </div>
+        </div>
+        }
+    }
+}
+
+@code {
+    [Inject] private LearningResourceRepository ResourceRepo { get; set; } = default!;
+    [Inject] private VocabularyProgressService ProgressService { get; set; } = default!;
+    [Inject] private ISearchQueryParser SearchParser { get; set; } = default!;
+    [Inject] private NavigationManager NavManager { get; set; } = default!;
+    [Inject] private ToastService Toast { get; set; } = default!;
+    [Inject] private ILogger<Vocabulary> Logger { get; set; } = default!;
+    [Inject] private AiService AiSvc { get; set; } = default!;
+    [Inject] private IJSRuntime JS { get; set; } = default!;
+    [Inject] private SentenceStudio.Abstractions.IPreferencesService Preferences { get; set; } = default!;
+    [Inject] private SentenceStudio.Services.Progress.ProgressCacheService CacheService { get; set; } = default!;
+
+    [SupplyParameterFromQuery(Name = "q")]
+    public string? QueryFromUrl { get; set; }
+
+    private List<VocabularyCardItem> allWords = new();
+    private List<VocabularyCardItem> filteredWords = new();
+    private int statTotal, statUnknown, statLearning, statFamiliar, statKnown;
+    private bool isLoading = true;
+    private string viewMode = "grid"; // "grid" or "list"
+    private bool isBulkEditMode;
+    private HashSet<string> selectedWordIds = new();
+    private string bulkStatus = "";
+    private bool isBulkSaving;
+
+    // Search query (unified with filter syntax)
+    private string searchQuery = "";
+    private ParsedQuery? parsedQuery;
+
+    // Autocomplete
+    private bool showAutocomplete;
+    private List<AutocompleteSuggestion> autocompleteSuggestions = new();
+
+    // Lookup data for autocomplete and filter matching
+    private List<LearningResource> availableResources = new();
+    private List<string> availableTags = new();
+    private List<string> availableLemmas = new();
+    private List<string> availableLanguages = new();
+
+    // Cleanup state
+    private bool showCleanupPanel;
+    private bool showDuplicatePanel;
+    private bool isCleanupRunning;
+    private string cleanupTitle = "";
+    private string cleanupStatus = "";
+    private int cleanupProgress;
+    private int cleanupTotal;
+    private List<DuplicateGroup> duplicateGroups = new();
+    private List<string> cleanupResults = new();
+
+    private bool HasActiveFilters => !string.IsNullOrWhiteSpace(searchQuery);
+    private int ActiveFilterCount => parsedQuery?.Filters.Count ?? 0;
+
+    // Computed dropdown values — read from the parsed search query
+    private string CurrentAssociation => GetFilterValue("association");
+    private string CurrentStatus => GetFilterValue("status");
+    private string CurrentResource => GetFilterValue("resource");
+    private string CurrentTag => GetFilterValue("tag");
+    private string CurrentLemma => GetFilterValue("lemma");
+    private string CurrentLanguage => GetFilterValue("language");
+    private string CurrentEncoding => GetFilterValue("encoding");
+
+    private string GetFilterValue(string type) =>
+        parsedQuery?.Filters.FirstOrDefault(f => f.Type.Equals(type, StringComparison.OrdinalIgnoreCase))?.Value ?? "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(QueryFromUrl))
+        {
+            searchQuery = QueryFromUrl;
+            parsedQuery = SearchParser.Parse(searchQuery);
+        }
+        await LoadData();
+    }
+
+    private async Task LoadData()
+    {
+        isLoading = true;
+        try
+        {
+            var wordsTask = ResourceRepo.GetAllVocabularyWordsWithResourcesAsync();
+            var progressTask = ProgressService.GetAllProgressDictionaryAsync();
+            var resourcesTask = ResourceRepo.GetAllResourcesLightweightAsync();
+
+            await Task.WhenAll(wordsTask, progressTask, resourcesTask);
+
+            var words = await wordsTask;
+            var progressData = await progressTask;
+            availableResources = await resourcesTask;
+
+            var userResourceIds = new HashSet<string>(availableResources.Select(r => r.Id));
+
+            allWords = words.Select(w =>
+            {
+                var progress = progressData.TryGetValue(w.Id, out var p) ? p : null;
+                var exampleCount = w.ExampleSentences?.Count ?? 0;
+                var (score, label) = EncodingScoreHelper.CalculateWithLabel(w, exampleCount);
+                return new VocabularyCardItem
+                {
+                    Word = w,
+                    AssociatedResources = w.LearningResources?
+                        .Where(r => userResourceIds.Contains(r.Id))
+                        .ToList() ?? new(),
+                    Progress = progress,
+                    EncodingScore = score,
+                    EncodingLabel = label
+                };
+            }).ToList();
+
+            statTotal = allWords.Count;
+
+            // Extract unique tags and lemmas for autocomplete
+            availableTags = allWords
+                .Where(w => !string.IsNullOrWhiteSpace(w.Word.Tags))
+                .SelectMany(w => w.Word.Tags!.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(t => t)
+                .ToList();
+
+            availableLemmas = allWords
+                .Where(w => !string.IsNullOrWhiteSpace(w.Word.Lemma))
+                .Select(w => w.Word.Lemma!)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(l => l)
+                .ToList();
+
+            availableLanguages = allWords
+                .Select(w => w.Word.Language
+                    ?? w.AssociatedResources.FirstOrDefault(r => !string.IsNullOrWhiteSpace(r.Language))?.Language)
+                .Where(lang => !string.IsNullOrWhiteSpace(lang))
+                .Select(lang => lang!)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(l => l)
+                .ToList();
+
+            ApplyFilters();
+        }
+        catch (Exception ex)
+        {
+            Toast.ShowError($"Failed to load vocabulary: {ex.Message}");
+            Logger.LogError(ex, "Failed to load vocabulary data");
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private void OnSearchChanged()
+    {
+        parsedQuery = SearchParser.Parse(searchQuery);
+        UpdateAutocomplete();
+        ApplyFilters();
+        SyncUrlWithFilters();
+    }
+
+    private void UpdateAutocomplete()
+    {
+        autocompleteSuggestions.Clear();
+        showAutocomplete = false;
+
+        if (string.IsNullOrWhiteSpace(searchQuery)) return;
+
+        var (filterType, partialValue) = SearchParser.DetectActiveFilter(searchQuery, searchQuery.Length);
+        if (filterType == null) return;
+
+        var partial = partialValue?.ToLower() ?? "";
+
+        switch (filterType)
+        {
+            case "tag":
+                autocompleteSuggestions = availableTags
+                    .Where(t => string.IsNullOrEmpty(partial) || t.ToLower().Contains(partial))
+                    .Take(10)
+                    .Select(t => AutocompleteSuggestion.ForTag(t, allWords.Count(w =>
+                        w.Word.Tags?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                            .Any(tag => tag.Equals(t, StringComparison.OrdinalIgnoreCase)) == true)))
+                    .ToList();
+                break;
+
+            case "resource":
+                autocompleteSuggestions = availableResources
+                    .Where(r => string.IsNullOrEmpty(partial) || (r.Title?.ToLower().Contains(partial) == true))
+                    .Take(10)
+                    .Select(r => AutocompleteSuggestion.ForResource(r.Title ?? "Unknown"))
+                    .ToList();
+                break;
+
+            case "lemma":
+                autocompleteSuggestions = availableLemmas
+                    .Where(l => string.IsNullOrEmpty(partial) || l.ToLower().Contains(partial))
+                    .Take(10)
+                    .Select(l => AutocompleteSuggestion.ForLemma(l, allWords.Count(w =>
+                        w.Word.Lemma?.Equals(l, StringComparison.OrdinalIgnoreCase) == true)))
+                    .ToList();
+                break;
+
+            case "status":
+                var statuses = new[] { ("known", "Known"), ("learning", "Learning"), ("unknown", "Unknown") };
+                autocompleteSuggestions = statuses
+                    .Where(s => string.IsNullOrEmpty(partial) || s.Item1.Contains(partial))
+                    .Select(s => AutocompleteSuggestion.ForStatus(s.Item1, s.Item2))
+                    .ToList();
+                break;
+        }
+
+        showAutocomplete = autocompleteSuggestions.Count > 0;
+    }
+
+    private void AcceptSuggestion(AutocompleteSuggestion suggestion)
+    {
+        var value = suggestion.Value.Contains(' ') ? $"\"{suggestion.Value}\"" : suggestion.Value;
+        searchQuery = SearchParser.InsertFilter(searchQuery, searchQuery.Length, suggestion.Type, suggestion.Value);
+        showAutocomplete = false;
+        parsedQuery = SearchParser.Parse(searchQuery);
+        ApplyFilters();
+    }
+
+    private void RemoveFilter(FilterToken filter)
+    {
+        searchQuery = SearchParser.RemoveFilter(searchQuery, filter);
+        parsedQuery = SearchParser.Parse(searchQuery);
+        showAutocomplete = false;
+        ApplyFilters();
+    }
+
+    private void OnAssociationDropdown(ChangeEventArgs e) => OnDropdownChanged("association", e);
+    private void OnStatusDropdown(ChangeEventArgs e) => OnDropdownChanged("status", e);
+    private void OnResourceDropdown(ChangeEventArgs e) => OnDropdownChanged("resource", e);
+    private void OnTagDropdown(ChangeEventArgs e) => OnDropdownChanged("tag", e);
+    private void OnLemmaDropdown(ChangeEventArgs e) => OnDropdownChanged("lemma", e);
+    private void OnLanguageDropdown(ChangeEventArgs e) => OnDropdownChanged("language", e);
+    private void OnEncodingDropdown(ChangeEventArgs e) => OnDropdownChanged("encoding", e);
+
+    private void OnDropdownChanged(string filterType, ChangeEventArgs e)
+    {
+        var newValue = e.Value?.ToString() ?? "";
+
+        // Remove existing filter of this type
+        var existing = parsedQuery?.Filters.FirstOrDefault(f => f.Type.Equals(filterType, StringComparison.OrdinalIgnoreCase));
+        if (existing != null)
+            searchQuery = SearchParser.RemoveFilter(searchQuery, existing);
+
+        // Add new filter if a value was selected (not "All"/"")
+        if (!string.IsNullOrEmpty(newValue))
+        {
+            var valueStr = newValue.Contains(' ') ? $"\"{newValue}\"" : newValue;
+            searchQuery = (searchQuery.TrimEnd() + $" {filterType}:{valueStr}").Trim();
+        }
+
+        parsedQuery = SearchParser.Parse(searchQuery);
+        showAutocomplete = false;
+        ApplyFilters();
+        SyncUrlWithFilters();
+    }
+
+    private void SyncUrlWithFilters()
+    {
+        var url = string.IsNullOrWhiteSpace(searchQuery)
+            ? "/vocabulary"
+            : $"/vocabulary?q={Uri.EscapeDataString(searchQuery)}";
+        NavManager.NavigateTo(url, replace: true);
+    }
+
+    private void ApplyFilters()
+    {
+        var filtered = allWords.AsEnumerable();
+
+        if (parsedQuery != null)
+        {
+            foreach (var filter in parsedQuery.Filters)
+            {
+                var val = filter.Value.ToLower();
+                filtered = filter.Type.ToLower() switch
+                {
+                    "association" => val switch
+                    {
+                        "associated" => filtered.Where(v => v.AssociatedResources.Any()),
+                        "orphaned" => filtered.Where(v => !v.AssociatedResources.Any()),
+                        _ => filtered
+                    },
+                    "status" => val switch
+                    {
+                        "known" => filtered.Where(v => v.StatusText == "Known"),
+                        "familiar" => filtered.Where(v => v.StatusText == "Familiar"),
+                        "learning" => filtered.Where(v => v.StatusText == "Learning"),
+                        "unknown" => filtered.Where(v => v.StatusText == "Unknown"),
+                        _ => filtered
+                    },
+                    "tag" => filtered.Where(v =>
+                        v.Word.Tags != null &&
+                        v.Word.Tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                            .Any(t => t.Equals(filter.Value, StringComparison.OrdinalIgnoreCase))),
+                    "resource" => filtered.Where(v =>
+                        v.AssociatedResources.Any(r =>
+                            r.Title != null && r.Title.Equals(filter.Value, StringComparison.OrdinalIgnoreCase))),
+                    "lemma" => filtered.Where(v =>
+                        v.Word.Lemma != null &&
+                        v.Word.Lemma.Equals(filter.Value, StringComparison.OrdinalIgnoreCase)),
+                    "language" => filtered.Where(v =>
+                        (v.Word.Language != null && v.Word.Language.Equals(filter.Value, StringComparison.OrdinalIgnoreCase))
+                        || (v.Word.Language == null && v.AssociatedResources.Any(r =>
+                            r.Language != null && r.Language.Equals(filter.Value, StringComparison.OrdinalIgnoreCase)))),
+                    "encoding" => filtered.Where(v =>
+                        v.EncodingLabel.Equals(filter.Value, StringComparison.OrdinalIgnoreCase)),
+                    _ => filtered
+                };
+            }
+
+            // Free text search (non-filter terms)
+            foreach (var term in parsedQuery.FreeTextTerms)
+            {
+                var search = term.ToLower();
+                filtered = filtered.Where(v =>
+                    (v.Word.TargetLanguageTerm?.ToLower().Contains(search) == true) ||
+                    (v.Word.NativeLanguageTerm?.ToLower().Contains(search) == true) ||
+                    (v.Word.Tags?.ToLower().Contains(search) == true) ||
+                    (v.Word.Lemma?.ToLower().Contains(search) == true));
+            }
+        }
+
+        filteredWords = filtered.ToList();
+
+        statUnknown = filteredWords.Count(w => w.StatusText == "Unknown");
+        statLearning = filteredWords.Count(w => w.StatusText == "Learning");
+        statFamiliar = filteredWords.Count(w => w.StatusText == "Familiar");
+        statKnown = filteredWords.Count(w => w.StatusText == "Known");
+    }
+
+    private void ClearFilters()
+    {
+        searchQuery = "";
+        parsedQuery = null;
+        showAutocomplete = false;
+        ApplyFilters();
+    }
+
+    private static string TruncateTitle(string? title, int maxLen) =>
+        title == null ? "" : title.Length <= maxLen ? title : title[..maxLen] + "…";
+
+    private void AddWord() => NavManager.NavigateTo("/vocabulary/edit/0");
+    private void EditWord(string id) => NavManager.NavigateTo($"/vocabulary/edit/{id}");
+
+    private void OnCardClick(VocabularyCardItem item)
+    {
+        if (isBulkEditMode)
+            ToggleWordSelection(item.Word.Id);
+        else
+            EditWord(item.Word.Id);
+    }
+
+    private void EnterBulkEditMode()
+    {
+        isBulkEditMode = true;
+        selectedWordIds.Clear();
+        bulkStatus = "";
+    }
+
+    private void ExitBulkEditMode()
+    {
+        isBulkEditMode = false;
+        selectedWordIds.Clear();
+        bulkStatus = "";
+    }
+
+    private void ToggleWordSelection(string wordId)
+    {
+        if (!selectedWordIds.Remove(wordId))
+            selectedWordIds.Add(wordId);
+    }
+
+    private void SelectAll()
+    {
+        selectedWordIds = new HashSet<string>(filteredWords.Select(w => w.Word.Id));
+    }
+
+    private void SelectNone()
+    {
+        selectedWordIds.Clear();
+    }
+
+    private async Task SaveBulkStatus()
+    {
+        if (selectedWordIds.Count == 0 || string.IsNullOrEmpty(bulkStatus)) return;
+
+        var status = bulkStatus switch
+        {
+            "Unknown" => LearningStatus.Unknown,
+            "Learning" => LearningStatus.Learning,
+            "Familiar" => LearningStatus.Familiar,
+            _ => LearningStatus.Unknown
+        };
+
+        isBulkSaving = true;
+        try
+        {
+            var userId = Preferences.Get("active_profile_id", "");
+            if (string.IsNullOrEmpty(userId))
+            {
+                Toast.ShowError("No active user profile. Please select a profile first.");
+                return;
+            }
+
+            int successCount = 0;
+            int failCount = 0;
+            foreach (var wordId in selectedWordIds)
+            {
+                try
+                {
+                    await ProgressService.SetUserDeclaredStatusAsync(wordId, userId, status);
+                    successCount++;
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogWarning(ex, "Failed to update status for word {WordId}", wordId);
+                    failCount++;
+                }
+            }
+
+            CacheService.InvalidateVocabSummary();
+            await LoadData();
+
+            if (failCount == 0)
+                Toast.ShowSuccess($"Updated {successCount} word(s) to {bulkStatus}.");
+            else
+                Toast.ShowWarning($"Updated {successCount} word(s). {failCount} failed.");
+
+            ExitBulkEditMode();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Bulk status update failed");
+            Toast.ShowError($"Bulk update failed: {ex.Message}");
+        }
+        finally
+        {
+            isBulkSaving = false;
+        }
+    }
+
+    private async Task SetViewMode(string mode)
+    {
+        viewMode = mode;
+        try
+        {
+            await JS.InvokeVoidAsync("localStorage.setItem", "vocab-view-mode", mode);
+        }
+        catch { /* ignore if JS not available */ }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            try
+            {
+                var savedMode = await JS.InvokeAsync<string>("localStorage.getItem", "vocab-view-mode");
+                if (savedMode == "grid" || savedMode == "list")
+                {
+                    viewMode = savedMode;
+                    StateHasChanged();
+                }
+            }
+            catch { /* ignore if JS not available */ }
+        }
+    }
+
+    private static string GetStatusBadgeClass(VocabularyCardItem item) => item.StatusText switch
+    {
+        "Known" => "bg-success",
+        "Familiar" => "bg-warning text-dark",
+        "Learning" => "bg-primary",
+        _ => "bg-secondary"
+    };
+
+    private static string GetStatusIcon(VocabularyCardItem item) => item.StatusText switch
+    {
+        "Known" => "bi-check-circle-fill",
+        "Familiar" => "bi-star",
+        "Learning" => "bi-book",
+        _ => "bi-question-circle"
+    };
+
+    private static string GetStatusTooltip(VocabularyCardItem item) => item.StatusText switch
+    {
+        "Familiar" => "Marked familiar — verification pending",
+        "Learning" => "Currently studying",
+        _ => "Not yet studied"
+    };
+
+    private static string GetEncodingBadgeClass(VocabularyCardItem item) => item.EncodingLabel switch
+    {
+        "Strong" => "bg-success bg-opacity-25 text-success",
+        "Good" => "bg-warning bg-opacity-25 text-warning",
+        _ => "bg-secondary bg-opacity-25 text-secondary-ss"
+    };
+
+    private static string GetFilterTypeBadgeClass(string filterType) => filterType.ToLower() switch
+    {
+        "tag" => "bg-info",
+        "resource" => "bg-primary",
+        "status" => "bg-warning text-dark",
+        "lemma" => "bg-secondary",
+        "association" => "bg-success",
+        _ => "bg-dark"
+    };
+
+    private static string GetFilterTypeIcon(string filterType) => filterType.ToLower() switch
+    {
+        "tag" => "bi bi-tag",
+        "resource" => "bi bi-book",
+        "status" => "bi bi-check-circle",
+        "lemma" => "bi bi-braces",
+        "association" => "bi bi-link-45deg",
+        _ => "bi bi-funnel"
+    };
+
+    // ===== CLEANUP PANEL =====
+
+    private void CloseCleanupPanel()
+    {
+        showCleanupPanel = false;
+        showDuplicatePanel = false;
+        cleanupResults.Clear();
+    }
+
+    // ===== FIND DUPLICATES =====
+    private async Task FindDuplicates()
+    {
+        showCleanupPanel = true;
+        showDuplicatePanel = true;
+        isCleanupRunning = true;
+        cleanupTitle = "Find Duplicates";
+        cleanupStatus = "Scanning for duplicates...";
+        cleanupResults.Clear();
+        StateHasChanged();
+
+        try
+        {
+            // Group by case-insensitive TargetLanguageTerm to find exact duplicates
+            var groups = allWords
+                .Where(w => !string.IsNullOrWhiteSpace(w.Word.TargetLanguageTerm))
+                .GroupBy(w => w.Word.TargetLanguageTerm!.Trim().ToLowerInvariant())
+                .Where(g => g.Count() > 1)
+                .ToList();
+
+            duplicateGroups = new List<DuplicateGroup>();
+            foreach (var group in groups)
+            {
+                var words = group.Select(w => new DuplicateWordInfo(
+                    w.Word,
+                    w.Word.LearningResources?.Count ?? 0,
+                    w.Word.EncodingStrength
+                )).ToList();
+
+                duplicateGroups.Add(new DuplicateGroup(group.Key, words));
+            }
+
+            cleanupStatus = duplicateGroups.Count > 0
+                ? $"Found {duplicateGroups.Count} groups of duplicates."
+                : "No duplicates found.";
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Error finding duplicates");
+            cleanupResults.Add($"Error: {ex.Message}");
+        }
+        finally
+        {
+            isCleanupRunning = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task MergeDuplicateGroup(DuplicateGroup group)
+    {
+        isCleanupRunning = true;
+        cleanupStatus = $"Merging group: {group.NormalizedTerm}...";
+        StateHasChanged();
+
+        try
+        {
+            var sorted = group.Words
+                .OrderByDescending(w => w.ResourceCount)
+                .ThenByDescending(w => w.EncodingScore)
+                .ToList();
+
+            var keeper = sorted.First();
+            var deleteIds = sorted.Skip(1).Select(w => w.Word.Id).ToList();
+
+            int deleted = await ResourceRepo.MergeVocabularyWordsAsync(keeper.Word.Id, deleteIds);
+            cleanupResults.Add($"Merged '{group.NormalizedTerm}': kept 1, removed {deleted}");
+
+            duplicateGroups.Remove(group);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Error merging duplicate group {Term}", group.NormalizedTerm);
+            cleanupResults.Add($"Error merging '{group.NormalizedTerm}': {ex.Message}");
+        }
+        finally
+        {
+            isCleanupRunning = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task AutoMergeAllDuplicates()
+    {
+        isCleanupRunning = true;
+        cleanupTotal = duplicateGroups.Count;
+        cleanupProgress = 0;
+        cleanupStatus = "Auto-merging all duplicates...";
+        cleanupResults.Clear();
+        StateHasChanged();
+
+        int totalMerged = 0;
+        int errors = 0;
+
+        var groupsToProcess = duplicateGroups.ToList();
+
+        foreach (var group in groupsToProcess)
+        {
+            try
+            {
+                var sorted = group.Words
+                    .OrderByDescending(w => w.ResourceCount)
+                    .ThenByDescending(w => w.EncodingScore)
+                    .ToList();
+
+                var keeper = sorted.First();
+                var deleteIds = sorted.Skip(1).Select(w => w.Word.Id).ToList();
+
+                int deleted = await ResourceRepo.MergeVocabularyWordsAsync(keeper.Word.Id, deleteIds);
+                totalMerged += deleted;
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError(ex, "Error auto-merging group {Term}", group.NormalizedTerm);
+                errors++;
+            }
+
+            cleanupProgress++;
+            StateHasChanged();
+        }
+
+        duplicateGroups.Clear();
+        cleanupResults.Add($"Auto-merge complete: removed {totalMerged} duplicate(s)" + (errors > 0 ? $", {errors} error(s)" : ""));
+        isCleanupRunning = false;
+
+        await LoadData();
+        StateHasChanged();
+    }
+
+    // ===== POPULATE LEMMAS =====
+
+    private class LemmaResponse
+    {
+        public List<LemmaItem> Lemmas { get; set; } = new();
+    }
+
+    private class LemmaItem
+    {
+        public int Id { get; set; }
+        public string Lemma { get; set; } = "";
+    }
+
+    private async Task PopulateLemmas()
+    {
+        showCleanupPanel = true;
+        showDuplicatePanel = false;
+        isCleanupRunning = true;
+        cleanupTitle = "Populate Lemmas";
+        cleanupResults.Clear();
+        StateHasChanged();
+
+        try
+        {
+            var wordsNeedingLemma = allWords
+                .Where(w => string.IsNullOrWhiteSpace(w.Word.Lemma))
+                .Select(w => w.Word)
+                .ToList();
+
+            cleanupTotal = wordsNeedingLemma.Count;
+            cleanupProgress = 0;
+            cleanupStatus = $"Processing {cleanupTotal} words missing lemmas...";
+            StateHasChanged();
+
+            if (cleanupTotal == 0)
+            {
+                cleanupResults.Add("All words already have lemmas.");
+                isCleanupRunning = false;
+                StateHasChanged();
+                return;
+            }
+
+            int updated = 0;
+            int batchSize = 50;
+            var batches = wordsNeedingLemma
+                .Select((word, index) => new { word, index })
+                .GroupBy(x => x.index / batchSize)
+                .Select(g => g.Select(x => x.word).ToList())
+                .ToList();
+
+            foreach (var batch in batches)
+            {
+                cleanupStatus = $"Processing batch {cleanupProgress / batchSize + 1} of {batches.Count}...";
+                StateHasChanged();
+
+                try
+                {
+                    var wordList = string.Join("\n", batch.Select((w, i) =>
+                        $"{i + 1}. {w.TargetLanguageTerm} ({w.NativeLanguageTerm})"));
+
+                    var prompt = $@"For each word below, return its dictionary form (lemma). If the word is already in dictionary form, return it unchanged. Return ONLY a JSON object with a ""lemmas"" array where each item has ""id"" (the number) and ""lemma"" (the dictionary form in the target language).
+
+Words:
+{wordList}
+
+Return JSON like: {{""lemmas"": [{{""id"": 1, ""lemma"": ""dictionary form""}}, ...]}}";
+
+                    var response = await AiSvc.SendPrompt<LemmaResponse>(prompt);
+
+                    if (response?.Lemmas != null)
+                    {
+                        var lemmaUpdates = new Dictionary<string, string>();
+                        foreach (var item in response.Lemmas)
+                        {
+                            var idx = item.Id - 1; // 0-based index
+                            if (idx >= 0 && idx < batch.Count && !string.IsNullOrWhiteSpace(item.Lemma))
+                            {
+                                lemmaUpdates[batch[idx].Id] = item.Lemma;
+                            }
+                        }
+
+                        if (lemmaUpdates.Any())
+                        {
+                            int batchUpdated = await ResourceRepo.BulkUpdateLemmasAsync(lemmaUpdates);
+                            updated += batchUpdated;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogError(ex, "Error processing lemma batch");
+                    cleanupResults.Add($"Batch error: {ex.Message}");
+                }
+
+                cleanupProgress += batch.Count;
+                StateHasChanged();
+
+                await Task.Delay(500);
+            }
+
+            cleanupResults.Add($"Lemma population complete: updated {updated} of {cleanupTotal} words");
+
+            await LoadData();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Error populating lemmas");
+            cleanupResults.Add($"Error: {ex.Message}");
+        }
+        finally
+        {
+            isCleanupRunning = false;
+            StateHasChanged();
+        }
+    }
+
+    // ===== FIX SWAPPED LANGUAGES =====
+    private static bool IsEnglish(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        return text.All(c => c <= 127 || char.IsWhiteSpace(c));
+    }
+
+    private static bool IsKorean(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        return text.Any(c =>
+            (c >= 0xAC00 && c <= 0xD7AF) ||  // Hangul Syllables
+            (c >= 0x1100 && c <= 0x11FF) ||   // Hangul Jamo
+            (c >= 0x3130 && c <= 0x318F));    // Hangul Compatibility Jamo
+    }
+
+    private async Task FixSwappedLanguages()
+    {
+        showCleanupPanel = true;
+        showDuplicatePanel = false;
+        isCleanupRunning = true;
+        cleanupTitle = "Fix Swapped Languages";
+        cleanupResults.Clear();
+        cleanupStatus = "Scanning for swapped language entries...";
+        StateHasChanged();
+
+        try
+        {
+            int swappedCount = 0;
+            int mergedCount = 0;
+
+            var wordsToSwap = new List<(string Id, string NewTarget, string NewNative)>();
+            var wordsToMerge = new List<(string FromId, string ToId)>();
+
+            foreach (var item in allWords)
+            {
+                var word = item.Word;
+                if (string.IsNullOrWhiteSpace(word.TargetLanguageTerm) ||
+                    string.IsNullOrWhiteSpace(word.NativeLanguageTerm))
+                    continue;
+
+                bool targetIsEnglish = IsEnglish(word.TargetLanguageTerm);
+                bool nativeIsKorean = IsKorean(word.NativeLanguageTerm);
+
+                if (targetIsEnglish && nativeIsKorean)
+                {
+                    var swappedTarget = word.NativeLanguageTerm;
+                    var swappedNative = word.TargetLanguageTerm;
+
+                    var existingWord = await ResourceRepo.FindDuplicateVocabularyWordAsync(swappedTarget, swappedNative);
+
+                    if (existingWord != null && existingWord.Id != word.Id)
+                    {
+                        wordsToMerge.Add((word.Id, existingWord.Id));
+                    }
+                    else
+                    {
+                        wordsToSwap.Add((word.Id, swappedTarget, swappedNative));
+                    }
+                }
+            }
+
+            cleanupTotal = wordsToSwap.Count + wordsToMerge.Count;
+            cleanupProgress = 0;
+            cleanupStatus = $"Fixing {cleanupTotal} entries...";
+            StateHasChanged();
+
+            foreach (var (fromId, toId) in wordsToMerge)
+            {
+                var wordResources = await ResourceRepo.GetResourcesContainingWordAsync(fromId);
+                foreach (var resource in wordResources)
+                {
+                    await ResourceRepo.BulkAssociateWordsWithResourceAsync(resource.Id, new List<string> { toId });
+                }
+                await ResourceRepo.DeleteVocabularyWordAsync(fromId);
+                mergedCount++;
+                cleanupProgress++;
+                StateHasChanged();
+            }
+
+            foreach (var (id, newTarget, newNative) in wordsToSwap)
+            {
+                await ResourceRepo.UpdateVocabularyWordTermsAsync(id, newTarget, newNative);
+                swappedCount++;
+                cleanupProgress++;
+                StateHasChanged();
+            }
+
+            cleanupResults.Add($"Swapped {swappedCount} word(s), merged {mergedCount} duplicate(s)");
+
+            await LoadData();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Error fixing swapped languages");
+            cleanupResults.Add($"Error: {ex.Message}");
+        }
+        finally
+        {
+            isCleanupRunning = false;
+            StateHasChanged();
+        }
+    }
+
+    // ===== ASSIGN ORPHANED WORDS =====
+    private async Task AssignOrphanedWords()
+    {
+        showCleanupPanel = true;
+        showDuplicatePanel = false;
+        isCleanupRunning = true;
+        cleanupTitle = "Assign Orphaned Words";
+        cleanupResults.Clear();
+        cleanupStatus = "Finding orphaned words...";
+        StateHasChanged();
+
+        try
+        {
+            var orphanedWords = await ResourceRepo.GetOrphanedVocabularyWordsAsync();
+
+            if (!orphanedWords.Any())
+            {
+                cleanupResults.Add("No orphaned words found.");
+                isCleanupRunning = false;
+                StateHasChanged();
+                return;
+            }
+
+            cleanupStatus = $"Assigning {orphanedWords.Count} orphaned words...";
+            StateHasChanged();
+
+            var allResources = availableResources;
+            var generalResource = allResources.FirstOrDefault(r =>
+                r.Title == "General Vocabulary" && r.MediaType == "Vocabulary List");
+
+            if (generalResource == null)
+            {
+                generalResource = new LearningResource
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    Title = "General Vocabulary",
+                    Description = "Catch-all vocabulary list for words without a specific learning resource",
+                    MediaType = "Vocabulary List",
+                    Language = "Korean",
+                    Tags = "general,unassigned",
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
+                };
+                await ResourceRepo.SaveResourceAsync(generalResource);
+            }
+
+            var orphanIds = orphanedWords.Select(w => w.Id).ToList();
+            await ResourceRepo.BulkAssociateWordsWithResourceAsync(generalResource.Id, orphanIds);
+
+            cleanupResults.Add($"Assigned {orphanIds.Count} orphaned word(s) to 'General Vocabulary'");
+
+            await LoadData();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Error assigning orphaned words");
+            cleanupResults.Add($"Error: {ex.Message}");
+        }
+        finally
+        {
+            isCleanupRunning = false;
+            StateHasChanged();
+        }
+    }
+
+    private class VocabularyCardItem
+    {
+        public VocabularyWord Word { get; set; } = null!;
+        public List<LearningResource> AssociatedResources { get; set; } = new();
+        public SentenceStudio.Shared.Models.VocabularyProgress? Progress { get; set; }
+        public double EncodingScore { get; set; }
+        public string EncodingLabel { get; set; } = "Basic";
+
+        public bool IsKnown => Progress?.IsKnown ?? false;
+        public bool IsLearning => Progress?.IsLearning ?? false;
+        public bool IsOrphaned => !AssociatedResources.Any();
+
+        public string StatusText => Progress?.Status switch
+        {
+            LearningStatus.Known => "Known",
+            LearningStatus.Familiar => "Familiar",
+            LearningStatus.Learning => "Learning",
+            _ => "Unknown"
+        };
+    }
+
+    private record DuplicateWordInfo(VocabularyWord Word, int ResourceCount, double EncodingScore);
+
+    private record DuplicateGroup(string NormalizedTerm, List<DuplicateWordInfo> Words);
+}

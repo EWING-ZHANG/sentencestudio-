@@ -1,0 +1,380 @@
+@page "/profile"
+@attribute [Authorize]
+
+<PageHeader Title="Profile" />
+
+@if (isLoading)
+{
+    <div class="d-flex justify-content-center p-5">
+        <div class="spinner-border text-primary" role="status"></div>
+    </div>
+}
+else
+{
+    @* Personal Info *@
+    <div class="card card-ss p-4 mb-3">
+        <h5 class="ss-title3 mb-3">Personal Information</h5>
+
+        <div class="mb-3">
+            <label class="form-label ss-body2 text-secondary-ss">Name</label>
+            <input type="text" class="form-control form-control-ss" @bind="name" placeholder="Your name" />
+        </div>
+
+        <div class="mb-3">
+            <label class="form-label ss-body2 text-secondary-ss">Email</label>
+            <input type="email" class="form-control form-control-ss" @bind="email" placeholder="Email address" />
+        </div>
+    </div>
+
+    @* Language Settings *@
+    <div class="card card-ss p-4 mb-3">
+        <h5 class="ss-title3 mb-3">Language Settings</h5>
+
+        <div class="mb-3">
+            <label class="form-label ss-body2 text-secondary-ss">Native Language</label>
+            <select class="form-select form-control-ss" @bind="nativeLanguage">
+                @foreach (var lang in languages)
+                {
+                    <option value="@lang">@lang</option>
+                }
+            </select>
+        </div>
+
+        <div class="mb-3">
+            <label class="form-label ss-body2 text-secondary-ss">Target Language</label>
+            <select class="form-select form-control-ss" @bind="targetLanguage">
+                @foreach (var lang in languages)
+                {
+                    <option value="@lang">@lang</option>
+                }
+            </select>
+        </div>
+
+        <div class="mb-3">
+            <label class="form-label ss-body2 text-secondary-ss">Display Language</label>
+            <select class="form-select form-control-ss" @bind="displayLanguage">
+                <option value="English">English</option>
+                <option value="Korean">Korean</option>
+            </select>
+        </div>
+    </div>
+
+    @* Learning Preferences *@
+    <div class="card card-ss p-4 mb-3">
+        <h5 class="ss-title3 mb-3">Learning Preferences</h5>
+
+        <div class="mb-3">
+            <label class="form-label ss-body2 text-secondary-ss">Session Duration (minutes)</label>
+            <div class="d-flex flex-column flex-md-row gap-2" role="group">
+                @foreach (var min in sessionOptions)
+                {
+                    <button class="btn @(preferredSessionMinutes == min ? "btn-ss-primary" : "btn-ss-secondary")"
+                            @onclick="() => preferredSessionMinutes = min">
+                        @min
+                    </button>
+                }
+            </div>
+        </div>
+
+        <div class="mb-3">
+            <label class="form-label ss-body2 text-secondary-ss">Target CEFR Level</label>
+            <div class="d-flex flex-column flex-md-row gap-2" role="group">
+                @foreach (var level in cefrLevels)
+                {
+                    <button class="btn @(targetCEFRLevel == level ? "btn-ss-primary" : "btn-ss-secondary")"
+                            @onclick="() => targetCEFRLevel = level">
+                        @level
+                    </button>
+                }
+            </div>
+        </div>
+    </div>
+
+    @* Actions *@
+    <div class="d-flex gap-2 mb-3">
+        <button class="btn btn-ss-primary flex-grow-1" @onclick="SaveProfile">Save Profile</button>
+    </div>
+
+    @* Change Password *@
+    <div class="card card-ss p-4 mb-3">
+        <h5 class="ss-title3 mb-3"><i class="bi bi-key me-2"></i>Change Password</h5>
+
+        <div class="mb-3">
+            <label class="form-label ss-body2 text-secondary-ss">Current Password</label>
+            <input type="password" class="form-control form-control-ss" @bind="currentPassword"
+                   @bind:event="oninput" placeholder="Enter current password" />
+        </div>
+
+        <div class="mb-3">
+            <label class="form-label ss-body2 text-secondary-ss">New Password</label>
+            <input type="password" class="form-control form-control-ss" @bind="newPassword"
+                   @bind:event="oninput" placeholder="Enter new password" />
+        </div>
+
+        <div class="mb-3">
+            <label class="form-label ss-body2 text-secondary-ss">Confirm New Password</label>
+            <input type="password" class="form-control form-control-ss" @bind="confirmNewPassword"
+                   @bind:event="oninput" placeholder="Confirm new password" />
+        </div>
+
+        <button class="btn btn-ss-primary w-100" @onclick="ChangePassword"
+                disabled="@(isChangingPassword || !CanChangePassword)">
+            @if (isChangingPassword)
+            {
+                <span class="spinner-border spinner-border-sm me-1"></span>
+            }
+            <i class="bi bi-lock me-1"></i>Change Password
+        </button>
+    </div>
+
+    @* Export *@
+    <div class="card card-ss p-4 mb-3">
+        <h5 class="ss-title3 mb-3">Data Export</h5>
+        <button class="btn btn-ss-secondary w-100" @onclick="ExportData" disabled="@isExporting">
+            @if (isExporting)
+            {
+                <span class="spinner-border spinner-border-sm me-2"></span>
+                <span>@exportProgressMessage</span>
+            }
+            else
+            {
+                <span>Export All Data</span>
+            }
+        </button>
+    </div>
+
+    @* Danger Zone *@
+    <div class="card card-ss p-4 border border-danger mb-5">
+        <h5 class="ss-title3 text-error-ss mb-3">Danger Zone</h5>
+        <p class="ss-body2 text-secondary-ss mb-3">
+            Permanently delete your account and all associated data.
+        </p>
+        <button class="btn btn-ss-danger w-100" @onclick="RequestDelete">Delete My Account</button>
+    </div>
+}
+
+@if (showDeleteConfirm)
+{
+    <div class="modal-backdrop fade show"></div>
+    <div class="modal fade show d-block" tabindex="-1" role="dialog">
+        <div class="modal-dialog modal-dialog-centered" role="document">
+            <div class="modal-content bg-surface">
+                <div class="modal-header border-0">
+                    <h5 class="modal-title text-error-ss">
+                        <i class="bi bi-exclamation-triangle-fill me-2"></i>Confirm Delete
+                    </h5>
+                    <button type="button" class="btn-close" @onclick="CancelDelete"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="ss-body2">@deleteConfirmMessage</p>
+                </div>
+                <div class="modal-footer border-0">
+                    <button type="button" class="btn btn-ss-secondary" @onclick="CancelDelete">Cancel</button>
+                    <button type="button" class="btn btn-ss-danger" @onclick="ConfirmDelete" disabled="@isDeleting">
+                        @if (isDeleting)
+                        {
+                            <span class="spinner-border spinner-border-sm me-1"></span>
+                        }
+                        Delete
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Inject] private UserProfileRepository ProfileRepo { get; set; }
+    [Inject] private DataExportService ExportService { get; set; }
+    [Inject] private ToastService Toast { get; set; }
+    [Inject] private IJSRuntime JS { get; set; }
+    [Inject] private IAppState AppState { get; set; }
+    [Inject] private SentenceStudio.Abstractions.IPreferencesService Preferences { get; set; } = default!;
+    [Inject] private SentenceStudio.Services.IAuthService AuthService { get; set; } = default!;
+    [Inject] private ILogger<Profile> Logger { get; set; } = default!;
+    [Inject] private NavigationManager NavManager { get; set; } = default!;
+
+    private bool isLoading = true;
+    private string name = "";
+    private string email = "";
+    private string nativeLanguage = "English";
+    private string targetLanguage = "Korean";
+    private string displayLanguage = "English";
+    private int preferredSessionMinutes = 15;
+    private string targetCEFRLevel = "A2";
+    private bool isExporting;
+    private string exportProgressMessage = "";
+    private bool showDeleteConfirm;
+    private string deleteConfirmMessage = "";
+    private bool isDeleting;
+
+    private string currentPassword = "";
+    private string newPassword = "";
+    private string confirmNewPassword = "";
+    private bool isChangingPassword;
+
+    private bool CanChangePassword =>
+        !string.IsNullOrWhiteSpace(currentPassword)
+        && !string.IsNullOrWhiteSpace(newPassword)
+        && !string.IsNullOrWhiteSpace(confirmNewPassword);
+
+    private readonly string[] languages = { "English", "Korean", "French", "German", "Spanish", "Japanese", "Chinese" };
+    private readonly int[] sessionOptions = { 5, 10, 15, 20, 30, 45 };
+    private readonly string[] cefrLevels = { "A1", "A2", "B1", "B2", "C1", "C2" };
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadProfile();
+    }
+
+    private async Task LoadProfile()
+    {
+        isLoading = true;
+        try
+        {
+            var profile = await ProfileRepo.GetAsync();
+            if (profile != null)
+            {
+                name = profile.Name ?? "";
+                email = profile.Email ?? "";
+                nativeLanguage = profile.NativeLanguage ?? "English";
+                targetLanguage = profile.TargetLanguage ?? "Korean";
+                displayLanguage = profile.DisplayLanguage ?? "English";
+                preferredSessionMinutes = profile.PreferredSessionMinutes > 0 ? profile.PreferredSessionMinutes : 15;
+                targetCEFRLevel = profile.TargetCEFRLevel ?? "A2";
+            }
+            else
+            {
+                Logger.LogWarning("LoadProfile: no active profile found");
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "LoadProfile failed");
+            Toast.ShowError("Failed to load profile.");
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private async Task SaveProfile()
+    {
+        try
+        {
+            var profile = await ProfileRepo.GetAsync() ?? new UserProfile();
+            profile.Name = name;
+            profile.Email = email;
+            profile.NativeLanguage = nativeLanguage;
+            profile.TargetLanguage = targetLanguage;
+            profile.DisplayLanguage = displayLanguage;
+            profile.PreferredSessionMinutes = preferredSessionMinutes;
+            profile.TargetCEFRLevel = targetCEFRLevel;
+
+            await ProfileRepo.SaveAsync(profile);
+            AppState.CurrentUserProfile = profile;
+            Toast.ShowSuccess("Profile saved");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to save profile");
+            Toast.ShowError($"Failed to save profile: {ex.Message}");
+        }
+    }
+
+    private async Task ExportData()
+    {
+        isExporting = true;
+        exportProgressMessage = "Exporting...";
+        try
+        {
+            await ExportService.ExportAllDataAsZipAsync();
+            Toast.ShowSuccess("Data exported successfully");
+        }
+        catch (Exception ex)
+        {
+            Toast.ShowError($"Export failed: {ex.Message}");
+        }
+        finally
+        {
+            isExporting = false;
+            exportProgressMessage = "";
+        }
+    }
+
+    private async Task ChangePassword()
+    {
+        if (newPassword != confirmNewPassword)
+        {
+            Toast.ShowError("New passwords do not match.");
+            return;
+        }
+
+        if (newPassword.Length < 8)
+        {
+            Toast.ShowError("New password must be at least 8 characters.");
+            return;
+        }
+
+        isChangingPassword = true;
+        try
+        {
+            var success = await AuthService.ChangePasswordAsync(currentPassword, newPassword);
+            if (success)
+            {
+                currentPassword = "";
+                newPassword = "";
+                confirmNewPassword = "";
+                Toast.ShowSuccess("Password changed successfully.");
+            }
+            else
+            {
+                Toast.ShowError("Password change failed. Check your current password and try again.");
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Password change failed");
+            Toast.ShowError($"Password change failed: {ex.Message}");
+        }
+        finally
+        {
+            isChangingPassword = false;
+        }
+    }
+
+    private void RequestDelete()
+    {
+        deleteConfirmMessage = "Are you sure you want to delete your account? All your data will be permanently removed. This cannot be undone.";
+        showDeleteConfirm = true;
+    }
+
+    private void CancelDelete()
+    {
+        showDeleteConfirm = false;
+    }
+
+    private async Task ConfirmDelete()
+    {
+        isDeleting = true;
+        try
+        {
+            var profileId = Preferences.Get("active_profile_id", string.Empty);
+            AppState.CurrentUserProfile = null;
+            Toast.ShowSuccess("Account deleted.");
+            // Redirect to HTTP endpoint that can properly sign out and delete
+            NavManager.NavigateTo($"/account-action/DeleteAccount?profileId={Uri.EscapeDataString(profileId)}", forceLoad: true);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Account deletion failed");
+            Toast.ShowError($"Deletion failed: {ex.Message}");
+        }
+        finally
+        {
+            isDeleting = false;
+            showDeleteConfirm = false;
+        }
+    }
+}

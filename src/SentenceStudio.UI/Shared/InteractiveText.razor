@@ -1,0 +1,209 @@
+@using SentenceStudio.Shared.Models
+
+<div class="interactive-text" @onclick="HandleContainerClick">
+    @if (_paragraphSpans is not null)
+    {
+        @foreach (var paragraph in _paragraphSpans)
+        {
+            <p class="interactive-text__paragraph">
+                @foreach (var sentence in paragraph.Sentences)
+                {
+                    var sentenceIndex = sentence.SentenceIndex;
+                    <span class="sentence @(sentenceIndex == SelectedSentenceIndex ? "sentence--selected" : "")"
+                          data-sentence="@sentenceIndex"
+                          @onclick="() => OnSentenceClicked.InvokeAsync(sentenceIndex)"
+                          @ondblclick="() => OnSentenceDoubleClicked.InvokeAsync(sentenceIndex)"
+                          @onclick:stopPropagation="true"
+                          @ondblclick:stopPropagation="true">
+                        @foreach (var word in sentence.Words)
+                        {
+                            if (word.IsVocabulary)
+                            {
+                                <span class="word word--vocab"
+                                      @onclick="() => HandleWordClick(word)"
+                                      @onclick:stopPropagation="true">@word.Text</span>
+                            }
+                            else if (word.IsWord)
+                            {
+                                <span class="word"
+                                      @onclick="() => HandleWordClick(word)"
+                                      @onclick:stopPropagation="true">@word.Text</span>
+                            }
+                            else
+                            {
+                                @word.Text
+                            }
+                        }
+                    </span>
+                }
+            </p>
+        }
+    }
+</div>
+
+@code {
+    [Parameter] public string Text { get; set; } = string.Empty;
+    [Parameter] public List<VocabularyWord>? VocabularyWords { get; set; }
+    [Parameter] public List<string>? Sentences { get; set; }
+    [Parameter] public List<List<string>>? Paragraphs { get; set; }
+    [Parameter] public int SelectedSentenceIndex { get; set; } = -1;
+
+    [Parameter] public EventCallback<string> OnWordClicked { get; set; }
+    [Parameter] public EventCallback<VocabularyWord> OnVocabularyWordClicked { get; set; }
+    [Parameter] public EventCallback<int> OnSentenceClicked { get; set; }
+    [Parameter] public EventCallback<int> OnSentenceDoubleClicked { get; set; }
+
+    private List<ParagraphSpan> _paragraphSpans = new();
+
+    private class WordSpan
+    {
+        public string Text { get; set; } = string.Empty;
+        public bool IsWord { get; set; }
+        public bool IsVocabulary { get; set; }
+        public VocabularyWord? VocabularyWord { get; set; }
+        public int SentenceIndex { get; set; }
+    }
+
+    private class SentenceSpan
+    {
+        public int SentenceIndex { get; set; }
+        public List<WordSpan> Words { get; } = new();
+    }
+
+    private class ParagraphSpan
+    {
+        public List<SentenceSpan> Sentences { get; } = new();
+    }
+
+    protected override void OnParametersSet()
+    {
+        BuildParagraphs();
+    }
+
+    private void BuildParagraphs()
+    {
+        _paragraphSpans = new();
+        var vocabLookup = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var vocabDict = new Dictionary<string, VocabularyWord>(StringComparer.OrdinalIgnoreCase);
+
+        if (VocabularyWords is not null)
+        {
+            foreach (var vw in VocabularyWords)
+            {
+                if (!string.IsNullOrEmpty(vw.TargetLanguageTerm))
+                {
+                    vocabLookup.Add(vw.TargetLanguageTerm);
+                    vocabDict[vw.TargetLanguageTerm] = vw;
+                }
+            }
+        }
+
+        var sentences = Sentences ?? new List<string>();
+        if (sentences.Count == 0 && !string.IsNullOrEmpty(Text))
+        {
+            sentences = new List<string> { Text };
+        }
+
+        var paragraphs = Paragraphs is { Count: > 0 }
+            ? Paragraphs
+            : new List<List<string>> { sentences };
+
+        var sentenceIndex = 0;
+        foreach (var paragraph in paragraphs)
+        {
+            if (paragraph is null || paragraph.Count == 0)
+            {
+                continue;
+            }
+
+            var paragraphSpan = new ParagraphSpan();
+            foreach (var sentence in paragraph)
+            {
+                if (string.IsNullOrWhiteSpace(sentence) || sentence == "PARAGRAPH_BREAK")
+                {
+                    continue;
+                }
+
+                var sentenceSpan = new SentenceSpan { SentenceIndex = sentenceIndex++ };
+                var tokens = TokenizeSentence(sentence);
+
+                foreach (var token in tokens)
+                {
+                    bool isWord = !string.IsNullOrWhiteSpace(token) && token.Any(char.IsLetterOrDigit);
+                    bool isVocab = isWord && vocabLookup.Contains(token.Trim());
+
+                    sentenceSpan.Words.Add(new WordSpan
+                    {
+                        Text = token,
+                        IsWord = isWord,
+                        IsVocabulary = isVocab,
+                        VocabularyWord = isVocab && vocabDict.TryGetValue(token.Trim(), out var vw) ? vw : null,
+                        SentenceIndex = sentenceSpan.SentenceIndex
+                    });
+                }
+
+                paragraphSpan.Sentences.Add(sentenceSpan);
+            }
+
+            if (paragraphSpan.Sentences.Count > 0)
+            {
+                _paragraphSpans.Add(paragraphSpan);
+            }
+        }
+    }
+
+    private static List<string> TokenizeSentence(string sentence)
+    {
+        var tokens = new List<string>();
+        var current = new System.Text.StringBuilder();
+        bool inWord = false;
+
+        foreach (char c in sentence)
+        {
+            bool isWordChar = char.IsLetterOrDigit(c) || c == '\'' || c == '\u2019';
+            if (isWordChar)
+            {
+                if (!inWord && current.Length > 0)
+                {
+                    tokens.Add(current.ToString());
+                    current.Clear();
+                }
+                inWord = true;
+                current.Append(c);
+            }
+            else
+            {
+                if (inWord && current.Length > 0)
+                {
+                    tokens.Add(current.ToString());
+                    current.Clear();
+                }
+                inWord = false;
+                current.Append(c);
+            }
+        }
+
+        if (current.Length > 0)
+            tokens.Add(current.ToString());
+
+        return tokens;
+    }
+
+    private async Task HandleWordClick(WordSpan word)
+    {
+        if (word.IsVocabulary && word.VocabularyWord is not null)
+        {
+            await OnVocabularyWordClicked.InvokeAsync(word.VocabularyWord);
+        }
+        else if (word.IsWord)
+        {
+            await OnWordClicked.InvokeAsync(word.Text);
+        }
+    }
+
+    private async Task HandleContainerClick(MouseEventArgs e)
+    {
+        // Sentence click is handled via the data attribute on sentence spans
+        // This provides a fallback for clicking non-word areas within a sentence
+    }
+}

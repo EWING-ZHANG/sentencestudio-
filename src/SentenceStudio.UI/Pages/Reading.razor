@@ -1,0 +1,985 @@
+﻿@page "/reading"
+@attribute [Authorize]
+@using SentenceStudio.Shared.Models
+@using SentenceStudio.Models
+@using SentenceStudio.Services
+@using SentenceStudio.Services.Speech
+@using SentenceStudio.Services.Timer
+@using Plugin.Maui.Audio
+@implements IAsyncDisposable
+
+<div class="reading-page">
+    <div class="reading-page__header">
+        <PageHeader Title="Reading" ShowBack="true" OnBack="GoBack" />
+    </div>
+
+    <div class="reading-page__content">
+        @if (isBusy)
+        {
+            <div class="reading-empty-state">
+                <div class="spinner-border text-primary mb-3" role="status"></div>
+                <p class="ss-body1 text-secondary-ss mb-0">Loading passage...</p>
+            </div>
+        }
+        else if (!string.IsNullOrEmpty(errorMessage))
+        {
+            <div class="reading-empty-state">
+                <i class="bi bi-exclamation-triangle fs-1 text-warning-ss d-block mb-3"></i>
+                <p class="ss-body1 text-secondary-ss">@errorMessage</p>
+                <button class="btn btn-ss-secondary mt-3" @onclick="GoBack">Go Back</button>
+            </div>
+        }
+        else if (resource is not null && sentences.Any())
+        {
+            <section class="reading-hero">
+                <div class="reading-hero__eyebrow">Article view</div>
+                <div class="reading-hero__header">
+                    <div>
+                        <h2 class="ss-title1 mb-2">@resource.Title</h2>
+                        <p class="ss-body2 text-secondary-ss mb-0">
+                            A warmer paper-style reading surface, quieter spacing, and instant word lookup for longer-form reading.
+                        </p>
+                    </div>
+                    @if (fromPlan)
+                    {
+                        <div class="reading-hero__timer">
+                            <ActivityTimer IsActive="true" TargetMinutes="targetMinutes" />
+                        </div>
+                    }
+                </div>
+
+                <div class="reading-meta">
+                    <span class="reading-meta__pill">
+                        <i class="bi bi-text-paragraph"></i>
+                        <span>@ParagraphCount paragraphs</span>
+                    </span>
+                    <span class="reading-meta__pill">
+                        <i class="bi bi-body-text"></i>
+                        <span>@sentences.Count sentences</span>
+                    </span>
+                    <span class="reading-meta__pill">
+                        <i class="bi bi-clock-history"></i>
+                        <span>@EstimatedReadingMinutes min read</span>
+                    </span>
+                    <span class="reading-meta__pill">
+                        <i class="bi bi-hand-index-thumb"></i>
+                        <span>Tap words for definitions</span>
+                    </span>
+                </div>
+            </section>
+
+            @if (isGeneratingAudio)
+            {
+                <div class="audio-gen-banner d-flex align-items-center gap-3 mb-4">
+                    <div class="spinner-border spinner-border-sm text-primary" role="status"></div>
+                    <div class="flex-grow-1">
+                        <div class="ss-body2 mb-1">@audioGenStatus</div>
+                        @if (audioGenProgress > 0)
+                        {
+                            <div class="progress" style="height: 4px;">
+                                <div class="progress-bar" style="width: @((audioGenProgress * 100).ToString("F0", System.Globalization.CultureInfo.InvariantCulture))%"></div>
+                            </div>
+                        }
+                    </div>
+                </div>
+            }
+
+            <section class="reading-reader">
+                <div class="reading-reader__topbar">
+                    <div>
+                        <div class="reading-reader__label">Book page</div>
+                        <div class="reading-reader__hint">Tap a sentence to hold your place. Double-tap to jump playback.</div>
+                    </div>
+                    <div class="reading-reader__badges">
+                        <span class="reading-reader__badge">Font @fontSize px</span>
+                        <span class="reading-reader__badge">@playbackSpeed.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)× speed</span>
+                    </div>
+                </div>
+
+                <div class="reading-reader__body">
+                    <div class="interactive-text-wrapper" style="font-size: @(fontSize)px;">
+                        <InteractiveText
+                            Sentences="@sentences"
+                            Paragraphs="@displayParagraphs"
+                            VocabularyWords="@vocabularyWords"
+                            SelectedSentenceIndex="@currentSentenceIndex"
+                            OnWordClicked="HandleWordClicked"
+                            OnVocabularyWordClicked="HandleVocabularyWordClicked"
+                            OnSentenceClicked="HandleSentenceClicked"
+                            OnSentenceDoubleClicked="HandleSentenceDoubleClicked" />
+                    </div>
+                </div>
+            </section>
+        }
+        else
+        {
+            <div class="reading-empty-state">
+                <p class="ss-body1 text-secondary-ss">No reading content available.</p>
+                <button class="btn btn-ss-secondary mt-3" @onclick="GoBack">Go Back</button>
+            </div>
+        }
+    </div>
+
+    @if (showWordPanel)
+    {
+        <div class="offcanvas offcanvas-bottom show reading-word-panel" tabindex="-1">
+            <div class="offcanvas-header pb-1">
+                <div>
+                    <div class="reading-word-panel__eyebrow">Word lookup</div>
+                    <h4 class="ss-title2 mb-0" style="color: var(--bs-primary);">@selectedWord</h4>
+                </div>
+                <button type="button" class="btn-close" @onclick="CloseWordPanel"></button>
+            </div>
+            <div class="offcanvas-body pt-1">
+                @if (isTranslating)
+                {
+                    <div class="d-flex align-items-center gap-2">
+                        <div class="spinner-border spinner-border-sm text-secondary" role="status"></div>
+                        <span class="ss-body2 text-secondary-ss">Looking up definition...</span>
+                    </div>
+                }
+                else if (!string.IsNullOrEmpty(wordDefinition))
+                {
+                    <p class="ss-body1 mb-2">@wordDefinition</p>
+                }
+                @if (selectedVocabWord is not null)
+                {
+                    <span class="badge bg-success text-white mb-2">
+                        <i class="bi bi-check-circle me-1"></i>In your vocabulary
+                    </span>
+                }
+                else if (!isTranslating && !string.IsNullOrEmpty(wordDefinition) && wordDefinition != "(translation unavailable)")
+                {
+                    @if (isSavingWord)
+                    {
+                        <div class="d-flex align-items-center gap-2">
+                            <div class="spinner-border spinner-border-sm" role="status"></div>
+                            <span class="ss-body2">Saving...</span>
+                        </div>
+                    }
+                    else
+                    {
+                        <button class="btn btn-sm btn-ss-primary" @onclick="SaveWordToVocabulary">
+                            <i class="bi bi-bookmark-plus me-1"></i>Remember This Word
+                        </button>
+                    }
+                }
+            </div>
+        </div>
+        <div class="offcanvas-backdrop fade show" @onclick="CloseWordPanel"></div>
+    }
+
+    @if (resource is not null && sentences.Any() && (isAudioLoaded || sentences.Any()))
+    {
+        <div class="reading-page__footer">
+            <div class="reading-controls">
+                <div class="reading-controls__transport">
+                    <button class="btn btn-sm btn-icon" @onclick="PreviousSentence" disabled="@(!isAudioLoaded)" aria-label="Previous sentence">
+                        <i class="bi bi-skip-backward-fill"></i>
+                    </button>
+                    <button class="btn btn-sm btn-ss-primary reading-controls__play" @onclick="TogglePlayback" disabled="@(!isAudioLoaded && !isGeneratingAudio)" aria-label="Play or pause">
+                        @if (isAudioPlaying)
+                        {
+                            <i class="bi bi-pause-fill"></i>
+                        }
+                        else
+                        {
+                            <i class="bi bi-play-fill"></i>
+                        }
+                    </button>
+                    <button class="btn btn-sm btn-icon" @onclick="NextSentence" disabled="@(!isAudioLoaded)" aria-label="Next sentence">
+                        <i class="bi bi-skip-forward-fill"></i>
+                    </button>
+
+                    <span class="reading-controls__counter">
+                        @if (currentSentenceIndex >= 0)
+                        {
+                            @($"{currentSentenceIndex + 1} / {sentences.Count}")
+                        }
+                        else
+                        {
+                            @($"-- / {sentences.Count}")
+                        }
+                    </span>
+
+                    @if (isAudioLoaded)
+                    {
+                        <span class="reading-controls__time">@FormatTime(currentAudioTime) / @FormatTime(audioDuration)</span>
+                    }
+                </div>
+
+                <div class="reading-controls__settings">
+                    <label class="reading-inline-control">
+                        <span class="reading-inline-control__label">Speed</span>
+                        <select class="form-select form-select-sm" value="@playbackSpeed" @onchange="OnSpeedChanged">
+                            <option value="0.5">0.5×</option>
+                            <option value="0.75">0.75×</option>
+                            <option value="1">1.0×</option>
+                            <option value="1.25">1.25×</option>
+                            <option value="1.5">1.5×</option>
+                            <option value="2">2.0×</option>
+                        </select>
+                    </label>
+
+                    <label class="reading-inline-control reading-inline-control--range">
+                        <span class="reading-inline-control__label">Text</span>
+                        <input type="range" class="form-range"
+                               min="14" max="40" step="2" value="@fontSize"
+                               @oninput="OnFontSizeChanged" />
+                    </label>
+                </div>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "resourceId")]
+    public string? ResourceIdParam { get; set; }
+
+    [SupplyParameterFromQuery(Name = "fromPlan")]
+    public bool FromPlanParam { get; set; }
+
+    [SupplyParameterFromQuery(Name = "targetMinutes")]
+    public int? TargetMinutesParam { get; set; }
+
+    [SupplyParameterFromQuery(Name = "planItemId")]
+    public string? PlanItemId { get; set; }
+
+    [Inject] private LearningResourceRepository ResourceRepo { get; set; } = default!;
+    [Inject] private ElevenLabsSpeechService SpeechService { get; set; } = default!;
+    [Inject] private IReadingAudioWarmupService ReadingAudioWarmupService { get; set; } = default!;
+    [Inject] private TranslationService TranslationSvc { get; set; } = default!;
+    [Inject] private UserActivityRepository ActivityRepo { get; set; } = default!;
+    [Inject] private NavigationManager NavManager { get; set; } = default!;
+    [Inject] private ToastService Toast { get; set; } = default!;
+    [Inject] private ILogger<Reading> Logger { get; set; } = default!;
+    [Inject] private ILogger<TimestampedAudioManager> AudioManagerLogger { get; set; } = default!;
+    [Inject] private ILogger<SentenceTimingCalculator> TimingCalcLogger { get; set; } = default!;
+    [Inject] private IActivityTimerService ActivityTimer { get; set; } = default!;
+    [Inject] private IJSRuntime JS { get; set; } = default!;
+    [Inject] private SentenceStudio.Abstractions.IPreferencesService Preferences { get; set; } = default!;
+    [Inject] private SentenceStudio.Services.Progress.IProgressService PlanProgressService { get; set; } = default!;
+
+    // Content state
+    private bool isBusy;
+    private bool fromPlan;
+    private int targetMinutes;
+    private string errorMessage = "";
+    private int fontSize = 20;
+    private float playbackSpeed = 1.0f;
+    private LearningResource? resource;
+    private List<string> sentences = new();
+    private List<List<string>> displayParagraphs = new();
+    private List<VocabularyWord> vocabularyWords = new();
+
+    // Audio state
+    private TimestampedAudioManager? _audioManager;
+    private SentenceTimingCalculator? _timingCalculator;
+    private bool isGeneratingAudio;
+    private string audioGenStatus = "";
+    private double audioGenProgress;
+    private bool isAudioLoaded;
+    private bool isAudioPlaying;
+    private double currentAudioTime;
+    private double audioDuration;
+    private int currentSentenceIndex = -1;
+    private bool _useJsAudio; // true when native IAudioPlayer is unavailable (webapp)
+    private DotNetObjectReference<Reading>? _dotNetRef;
+
+    // Word lookup state
+    private bool showWordPanel;
+    private bool isTranslating;
+    private bool isSavingWord;
+    private string selectedWord = "";
+    private string wordDefinition = "";
+    private VocabularyWord? selectedVocabWord;
+
+    // Preferences tracking
+    private bool hasShownJumpHint;
+
+    private int ParagraphCount => displayParagraphs.Count == 0 ? 1 : displayParagraphs.Count;
+
+    private int EstimatedReadingMinutes
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(resource?.Transcript))
+            {
+                return 1;
+            }
+
+            var words = resource.Transcript
+                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                .Length;
+
+            return Math.Max(1, (int)Math.Ceiling(words / 180d));
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        Logger.LogInformation("Reading initialized: planItemId={PlanItemId}", PlanItemId ?? "(none)");
+        if (!string.IsNullOrEmpty(PlanItemId))
+            ActivityTimer.StartSession("Reading", PlanItemId);
+        fromPlan = FromPlanParam;
+        targetMinutes = TargetMinutesParam ?? 15;
+
+        // Load persisted preferences
+        fontSize = (int)Preferences.Get("ReadingActivity_FontSize", 20.0);
+        playbackSpeed = Preferences.Get("ReadingActivity_PlaybackSpeed", 1.0f);
+        hasShownJumpHint = Preferences.Get("ReadingActivity_HasShownJumpHint", false);
+
+        await LoadResource();
+    }
+
+    private async Task LoadResource()
+    {
+        if (string.IsNullOrEmpty(ResourceIdParam)) return;
+        isBusy = true;
+        try
+        {
+            resource = await ResourceRepo.GetResourceAsync(ResourceIdParam);
+            if (resource is null)
+            {
+                errorMessage = "Resource not found.";
+                return;
+            }
+
+            vocabularyWords = resource.Vocabulary ?? new();
+
+            if (!string.IsNullOrEmpty(resource.Transcript))
+            {
+                sentences = SentenceTimingCalculator.SplitIntoSentences(resource.Transcript);
+                sentences = sentences.Where(s => s != "PARAGRAPH_BREAK").ToList();
+                RebuildDisplayParagraphs();
+            }
+            else
+            {
+                errorMessage = "Resource has no transcript.";
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to load reading resource");
+            errorMessage = $"Error loading resource: {ex.Message}";
+        }
+        finally
+        {
+            isBusy = false;
+        }
+
+        // Start audio generation in background (non-blocking)
+        _ = InitializeAudioAsync();
+    }
+
+    private async Task InitializeAudioAsync()
+    {
+        if (resource?.Transcript is null) return;
+
+        isGeneratingAudio = true;
+        audioGenStatus = "Initializing audio...";
+        audioGenProgress = 0.1;
+        await InvokeAsync(StateHasChanged);
+
+        try
+        {
+            _timingCalculator = new SentenceTimingCalculator(TimingCalcLogger);
+            _audioManager = new TimestampedAudioManager(_timingCalculator, AudioManagerLogger);
+
+            var hasCachedAudio = SpeechService.HasTimestampedAudioCache(resource);
+            var waitedForWarmup = false;
+
+            if (!hasCachedAudio && ReadingAudioWarmupService.IsWarmupPending(resource))
+            {
+                audioGenStatus = "Preparing audio in the background...";
+                audioGenProgress = 0.22;
+                await InvokeAsync(StateHasChanged);
+
+                waitedForWarmup = await ReadingAudioWarmupService.WaitForWarmupAsync(
+                    resource,
+                    TimeSpan.FromSeconds(12));
+
+                hasCachedAudio = waitedForWarmup || SpeechService.HasTimestampedAudioCache(resource);
+            }
+
+            audioGenStatus = hasCachedAudio
+                ? waitedForWarmup
+                    ? "Loading freshly prepared audio..."
+                    : "Loading cached audio..."
+                : "Generating timestamped audio...";
+            audioGenProgress = hasCachedAudio ? 0.35 : 0.3;
+            await InvokeAsync(StateHasChanged);
+
+            var result = await SpeechService.GenerateTimestampedAudioAsync(resource);
+
+            if (result is not null)
+            {
+                audioGenStatus = "Processing timestamps...";
+                audioGenProgress = 0.7;
+                await InvokeAsync(StateHasChanged);
+
+                var timestampedAudio = new TimestampedAudio
+                {
+                    AudioData = result.AudioData.ToArray(),
+                    Characters = result.Characters,
+                    FullTranscript = resource.Transcript,
+                    Duration = result.Duration.TotalSeconds
+                };
+
+                audioGenStatus = "Loading audio...";
+                audioGenProgress = 0.9;
+                await InvokeAsync(StateHasChanged);
+
+                await _audioManager.LoadAudioAsync(timestampedAudio);
+
+                // In server-side Blazor, AudioManager.Current.CreatePlayer() succeeds but
+                // plays audio on the SERVER, not in the user's browser. Detect this by
+                // checking if IJSRuntime is a remote (SignalR) runtime.
+                var isServerSide = JS.GetType().Name.Contains("Remote", StringComparison.OrdinalIgnoreCase);
+                _useJsAudio = isServerSide || !_audioManager.HasNativePlayer;
+                if (_useJsAudio)
+                {
+                    Logger.LogInformation("Using JS interop audio (serverSide={IsServer}, nativePlayer={HasNative})",
+                        isServerSide, _audioManager.HasNativePlayer);
+                    var base64 = Convert.ToBase64String(timestampedAudio.AudioData);
+                    await JS.InvokeVoidAsync("audioInterop.loadFromBase64", base64, "audio/mpeg");
+                }
+
+                _audioManager.SentenceChanged += OnSentenceChanged;
+                _audioManager.ProgressUpdated += OnProgressUpdated;
+                _audioManager.PlaybackEnded += OnPlaybackEnded;
+
+                // Use audio manager's sentence list (cleaned of PARAGRAPH_BREAK)
+                var audioSentences = _audioManager.GetSentences()
+                    .Where(s => s != "PARAGRAPH_BREAK").ToList();
+                if (audioSentences.Any())
+                {
+                    sentences = audioSentences;
+                    RebuildDisplayParagraphs();
+                }
+
+                audioDuration = timestampedAudio.Duration;
+                isAudioLoaded = true;
+
+                Logger.LogInformation("Audio loaded: {Duration:F1}s, {SentenceCount} sentences",
+                    audioDuration, sentences.Count);
+            }
+            else
+            {
+                Logger.LogWarning("Failed to generate timestamped audio");
+                audioGenStatus = "Audio generation failed. Reading without audio.";
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Error initializing audio");
+            audioGenStatus = $"Audio error: {ex.Message}";
+        }
+        finally
+        {
+            isGeneratingAudio = false;
+            audioGenProgress = 0;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    // â”€â”€ Audio event handlers (fire on background threads) â”€â”€
+
+    private void OnSentenceChanged(object? sender, int sentenceIndex)
+    {
+        if (currentSentenceIndex != sentenceIndex)
+        {
+            currentSentenceIndex = sentenceIndex;
+            _ = InvokeAsync(async () =>
+            {
+                StateHasChanged();
+                // Auto-scroll current sentence into view
+                await Task.Yield(); // let DOM update
+                await JS.InvokeVoidAsync("eval",
+                    "document.querySelector('.sentence--selected')?.scrollIntoView({behavior:'smooth',block:'center'})");
+            });
+        }
+    }
+
+    private void OnProgressUpdated(object? sender, double time)
+    {
+        currentAudioTime = time;
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void OnPlaybackEnded(object? sender, EventArgs e)
+    {
+        isAudioPlaying = false;
+        currentSentenceIndex = -1;
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    // â”€â”€ Audio controls â”€â”€
+
+    private async Task TogglePlayback()
+    {
+        if (isGeneratingAudio)
+        {
+            Toast.ShowError("Audio is still loading...");
+            return;
+        }
+        if (!isAudioLoaded || _audioManager is null)
+        {
+            Toast.ShowError("No audio available.");
+            return;
+        }
+
+        if (isAudioPlaying)
+        {
+            if (_useJsAudio)
+            {
+                await JS.InvokeVoidAsync("audioInterop.pause");
+                await StopJsTimeTracking();
+            }
+            else
+            {
+                _audioManager.Pause();
+            }
+            isAudioPlaying = false;
+        }
+        else
+        {
+            var startIndex = currentSentenceIndex >= 0 ? currentSentenceIndex : 0;
+            if (_useJsAudio)
+            {
+                await JsPlayFromSentence(startIndex);
+            }
+            else
+            {
+                await _audioManager.PlayFromSentenceAsync(startIndex);
+            }
+            isAudioPlaying = true;
+            currentSentenceIndex = startIndex;
+        }
+    }
+
+    private async Task PreviousSentence()
+    {
+        if (_audioManager is null || !isAudioLoaded) return;
+        if (currentSentenceIndex > 0)
+        {
+            currentSentenceIndex--;
+            if (isAudioPlaying)
+            {
+                if (_useJsAudio)
+                    await JsPlayFromSentence(currentSentenceIndex);
+                else
+                    await _audioManager.PreviousSentenceAsync();
+            }
+        }
+    }
+
+    private async Task NextSentence()
+    {
+        if (_audioManager is null || !isAudioLoaded) return;
+        if (currentSentenceIndex < sentences.Count - 1)
+        {
+            currentSentenceIndex++;
+            if (isAudioPlaying)
+            {
+                if (_useJsAudio)
+                    await JsPlayFromSentence(currentSentenceIndex);
+                else
+                    await _audioManager.NextSentenceAsync();
+            }
+        }
+    }
+
+    private void OnSpeedChanged(ChangeEventArgs e)
+    {
+        if (float.TryParse(e.Value?.ToString(), System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var speed))
+        {
+            playbackSpeed = speed;
+            Preferences.Set("ReadingActivity_PlaybackSpeed", playbackSpeed);
+        }
+    }
+
+    private void OnFontSizeChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var size))
+        {
+            fontSize = size;
+            Preferences.Set("ReadingActivity_FontSize", (double)fontSize);
+        }
+    }
+
+    // â”€â”€ JS interop audio fallback (webapp) â”€â”€
+
+    private async Task JsPlayFromSentence(int sentenceIndex)
+    {
+        if (_audioManager?.GetCurrentAudio() is null) return;
+
+        var sentenceInfo = _timingCalculator?.GetSentenceTimingInfo(
+            sentenceIndex,
+            _audioManager.GetCurrentAudio()!.Characters,
+            _audioManager.GetCurrentAudio()!.FullTranscript);
+
+        if (sentenceInfo != null)
+        {
+            await JS.InvokeVoidAsync("audioInterop.seekTo", sentenceInfo.StartTime);
+        }
+        await JS.InvokeVoidAsync("audioInterop.play");
+        await StartJsTimeTracking();
+    }
+
+    private async Task StartJsTimeTracking()
+    {
+        _dotNetRef ??= DotNetObjectReference.Create(this);
+        await JS.InvokeVoidAsync("audioInterop.startTimeTracking", _dotNetRef, 50);
+    }
+
+    private async Task StopJsTimeTracking()
+    {
+        await JS.InvokeVoidAsync("audioInterop.stopTimeTracking");
+    }
+
+    [JSInvokable]
+    public void OnJsTimeUpdate(double currentTime)
+    {
+        currentAudioTime = currentTime;
+        // Update sentence highlighting based on current time
+        if (_audioManager != null)
+        {
+            var newIndex = _audioManager.GetSentenceIndexAtTime(currentTime);
+            if (newIndex >= 0 && newIndex != currentSentenceIndex)
+            {
+                currentSentenceIndex = newIndex;
+                _ = InvokeAsync(async () =>
+                {
+                    StateHasChanged();
+                    await Task.Yield();
+                    await JS.InvokeVoidAsync("eval",
+                        "document.querySelector('.sentence--selected')?.scrollIntoView({behavior:'smooth',block:'center'})");
+                });
+                return;
+            }
+        }
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public void OnJsPlaybackEnded()
+    {
+        isAudioPlaying = false;
+        currentSentenceIndex = -1;
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    // â”€â”€ Word interaction â”€â”€
+
+    private async Task HandleWordClicked(string word)
+    {
+        var cleanWord = word.Trim().TrimEnd('.', ',', '!', '?', ':', ';', '"', '\'');
+        selectedWord = cleanWord;
+        selectedVocabWord = null;
+        wordDefinition = "";
+        showWordPanel = true;
+        isSavingWord = false;
+
+        // Check local vocabulary first
+        var localWord = vocabularyWords?.FirstOrDefault(v =>
+            v.TargetLanguageTerm?.Equals(cleanWord, StringComparison.OrdinalIgnoreCase) == true);
+
+        if (localWord is not null && !string.IsNullOrEmpty(localWord.NativeLanguageTerm))
+        {
+            selectedVocabWord = localWord;
+            wordDefinition = localWord.NativeLanguageTerm;
+            return;
+        }
+
+        // AI translation with sentence context
+        isTranslating = true;
+        StateHasChanged();
+
+        try
+        {
+            string? context = currentSentenceIndex >= 0 && currentSentenceIndex < sentences.Count
+                ? sentences[currentSentenceIndex] : null;
+
+            wordDefinition = await TranslationSvc.TranslateAsync(cleanWord, context);
+
+            if (string.IsNullOrEmpty(wordDefinition))
+                wordDefinition = "(translation unavailable)";
+
+            // Record lookup activity
+            await ActivityRepo.SaveAsync(new UserActivity
+            {
+                Activity = Activity.Reading.ToString(),
+                Input = $"Dictionary lookup: {cleanWord}",
+                Accuracy = 100,
+                Fluency = 100,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            });
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Translation failed for: {Word}", cleanWord);
+            wordDefinition = "(translation unavailable)";
+        }
+        finally
+        {
+            isTranslating = false;
+        }
+    }
+
+    private Task HandleVocabularyWordClicked(VocabularyWord vw)
+    {
+        selectedWord = vw.TargetLanguageTerm ?? "";
+        selectedVocabWord = vw;
+        wordDefinition = vw.NativeLanguageTerm ?? "";
+        showWordPanel = true;
+        isSavingWord = false;
+        return Task.CompletedTask;
+    }
+
+    private Task HandleSentenceClicked(int index)
+    {
+        currentSentenceIndex = index == currentSentenceIndex ? -1 : index;
+        return Task.CompletedTask;
+    }
+
+    private async Task HandleSentenceDoubleClicked(int sentenceIndex)
+    {
+        if (_audioManager is null || !isAudioLoaded) return;
+
+        if (!hasShownJumpHint)
+        {
+            Toast.ShowSuccess("Double-click a sentence to jump to it!");
+            hasShownJumpHint = true;
+            Preferences.Set("ReadingActivity_HasShownJumpHint", true);
+        }
+
+        currentSentenceIndex = sentenceIndex;
+        if (_useJsAudio)
+            await JsPlayFromSentence(sentenceIndex);
+        else
+            await _audioManager.PlayFromSentenceAsync(sentenceIndex);
+        isAudioPlaying = true;
+    }
+
+    private async Task SaveWordToVocabulary()
+    {
+        if (string.IsNullOrEmpty(selectedWord) || string.IsNullOrEmpty(wordDefinition)) return;
+
+        isSavingWord = true;
+        StateHasChanged();
+
+        try
+        {
+            var newWord = new VocabularyWord
+            {
+                TargetLanguageTerm = selectedWord,
+                NativeLanguageTerm = wordDefinition,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            };
+
+            var result = await ResourceRepo.SaveWordAsync(newWord);
+            if (result > 0)
+            {
+                // Associate with current resource
+                if (!string.IsNullOrEmpty(resource?.Id))
+                {
+                    await ResourceRepo.AddVocabularyToResourceAsync(resource.Id, newWord.Id);
+                    vocabularyWords ??= new();
+                    vocabularyWords.Add(newWord);
+                }
+
+                selectedVocabWord = newWord;
+                Toast.ShowSuccess($"'{selectedWord}' saved to vocabulary!");
+
+                await ActivityRepo.SaveAsync(new UserActivity
+                {
+                    Activity = Activity.Reading.ToString(),
+                    Input = $"Added vocabulary: {selectedWord}",
+                    Accuracy = 100,
+                    Fluency = 100,
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
+                });
+            }
+            else
+            {
+                Toast.ShowError("Could not save word.");
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to save word: {Word}", selectedWord);
+            Toast.ShowError("Error saving word.");
+        }
+        finally
+        {
+            isSavingWord = false;
+        }
+    }
+
+    private void CloseWordPanel()
+    {
+        showWordPanel = false;
+        selectedWord = "";
+        wordDefinition = "";
+        selectedVocabWord = null;
+        isSavingWord = false;
+    }
+
+    // â”€â”€ Navigation â”€â”€
+
+    private async Task GoBack()
+    {
+        // Stop audio
+        if (_audioManager is not null)
+        {
+            _audioManager.Stop();
+            isAudioPlaying = false;
+        }
+
+        // Pause timer
+        if (fromPlan && ActivityTimer.IsActive)
+        {
+            ActivityTimer.Pause();
+        }
+
+        // Report plan progress
+        if (ActivityTimer.IsActive) { ActivityTimer.Pause(); ActivityTimer.StopSession(); }
+
+        // Record reading session
+        if (resource is not null)
+        {
+            await ActivityRepo.SaveAsync(new UserActivity
+            {
+                Activity = Activity.Reading.ToString(),
+                Input = $"Reading session: {resource.Title}",
+                Accuracy = 100,
+                Fluency = 100,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            });
+        }
+
+        NavManager.NavigateTo("/");
+    }
+
+    // â”€â”€ Utilities â”€â”€
+
+    private void RebuildDisplayParagraphs()
+    {
+        displayParagraphs = BuildDisplayParagraphs(resource?.Transcript, sentences);
+    }
+
+    private static List<List<string>> BuildDisplayParagraphs(string? transcript, IReadOnlyList<string> orderedSentences)
+    {
+        if (orderedSentences.Count == 0)
+        {
+            return new List<List<string>>();
+        }
+
+        if (string.IsNullOrWhiteSpace(transcript))
+        {
+            return ChunkSentences(orderedSentences, 3);
+        }
+
+        var normalized = transcript
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace('\r', '\n')
+            .Trim();
+
+        var rawParagraphs = System.Text.RegularExpressions.Regex
+            .Split(normalized, @"\n\s*\n|\n")
+            .Select(p => p.Trim())
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .ToList();
+
+        if (rawParagraphs.Count <= 1)
+        {
+            return ChunkSentences(orderedSentences, 3);
+        }
+
+        var remainingSentences = new Queue<string>(orderedSentences);
+        var paragraphs = new List<List<string>>();
+
+        foreach (var paragraph in rawParagraphs)
+        {
+            var sentenceCount = SentenceTimingCalculator
+                .SplitIntoSentences(paragraph)
+                .Count(s => s != "PARAGRAPH_BREAK");
+
+            if (sentenceCount == 0)
+            {
+                continue;
+            }
+
+            var groupedSentences = new List<string>();
+            for (int i = 0; i < sentenceCount && remainingSentences.Count > 0; i++)
+            {
+                groupedSentences.Add(remainingSentences.Dequeue());
+            }
+
+            if (groupedSentences.Count > 0)
+            {
+                paragraphs.Add(groupedSentences);
+            }
+        }
+
+        while (remainingSentences.Count > 0)
+        {
+            var chunk = remainingSentences
+                .Take(3)
+                .ToList();
+
+            paragraphs.Add(chunk);
+
+            for (int i = 0; i < chunk.Count; i++)
+            {
+                remainingSentences.Dequeue();
+            }
+        }
+
+        return paragraphs.Count > 0 ? paragraphs : ChunkSentences(orderedSentences, 3);
+    }
+
+    private static List<List<string>> ChunkSentences(IReadOnlyList<string> orderedSentences, int size)
+    {
+        var result = new List<List<string>>();
+        for (int index = 0; index < orderedSentences.Count; index += size)
+        {
+            result.Add(orderedSentences
+                .Skip(index)
+                .Take(size)
+                .ToList());
+        }
+
+        return result;
+    }
+
+    private static string FormatTime(double seconds)
+    {
+        if (seconds < 0 || double.IsNaN(seconds)) seconds = 0;
+        var ts = TimeSpan.FromSeconds(seconds);
+        return ts.TotalHours >= 1 ? ts.ToString(@"h\:mm\:ss") : ts.ToString(@"m\:ss");
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        if (ActivityTimer.IsActive) { ActivityTimer.Pause(); ActivityTimer.StopSession(); }
+        if (_audioManager is not null)
+        {
+            _audioManager.SentenceChanged -= OnSentenceChanged;
+            _audioManager.ProgressUpdated -= OnProgressUpdated;
+            _audioManager.PlaybackEnded -= OnPlaybackEnded;
+            _audioManager.Dispose();
+        }
+        _dotNetRef?.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}
+

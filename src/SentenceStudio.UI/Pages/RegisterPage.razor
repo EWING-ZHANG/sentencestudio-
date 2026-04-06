@@ -1,0 +1,204 @@
+@page "/auth/register"
+@attribute [AllowAnonymous]
+
+<div class="d-flex align-items-center justify-content-center" style="min-height: 100dvh; overflow-y: auto;">
+    <div class="w-100" style="max-width: 440px; padding: 1rem;">
+        <div class="text-center mb-4">
+            <h1 class="text-primary-ss fs-3 fw-bold">
+                <i class="bi bi-translate me-2"></i>SentenceStudio
+            </h1>
+        </div>
+        <div class="card shadow-sm border-0">
+            <div class="card-body p-4">
+        <h2 class="card-title text-center mb-4">Create Account</h2>
+
+        @if (registrationComplete)
+        {
+            <div class="text-center py-4">
+                <i class="bi bi-envelope-check" style="font-size: 3rem; color: var(--bs-success);"></i>
+                <h2 class="ss-title2 mt-3 mb-2">Check your email</h2>
+                <p class="ss-body2 text-secondary-ss mb-4">
+                    We sent a confirmation link to <strong>@email</strong>.
+                    Please verify your email address, then sign in.
+                </p>
+                <a href="/auth/login" class="btn btn-primary w-100">Go to Sign In</a>
+            </div>
+        }
+        else
+        {
+            @if (!string.IsNullOrEmpty(errorMessage))
+            {
+                <div class="alert alert-danger mb-3" role="alert">
+                    @errorMessage
+                </div>
+            }
+
+            <div class="mb-3">
+                <label class="form-label" for="displayName">Display Name</label>
+                <input type="text" id="displayName" class="form-control"
+                       @bind="displayName" @bind:event="oninput" placeholder="Your name" disabled="@isBusy" />
+            </div>
+
+            <div class="mb-3">
+                <label class="form-label" for="email">Email</label>
+                <input type="email" id="email" class="form-control"
+                       @bind="email" @bind:event="oninput" placeholder="you@example.com" disabled="@isBusy" />
+            </div>
+
+            <div class="mb-3">
+                <label class="form-label" for="password">Password</label>
+                <div class="input-group">
+                    <input type="@(showPassword ? "text" : "password")" id="password" class="form-control"
+                           @bind="password" @bind:event="oninput" placeholder="Password" disabled="@isBusy" />
+                    <button class="btn btn-outline-secondary" type="button" @onclick="() => showPassword = !showPassword" disabled="@isBusy">
+                        <i class="bi @(showPassword ? "bi-eye-slash" : "bi-eye")"></i>
+                    </button>
+                </div>
+                @if (!string.IsNullOrEmpty(password))
+                {
+                    <div class="mt-1">
+                        <small class="@(password.Length >= 8 ? "text-success" : "text-danger")">
+                            <i class="bi @(password.Length >= 8 ? "bi-check-circle" : "bi-x-circle")"></i>
+                            At least 8 characters
+                        </small><br/>
+                        <small class="@(password.Any(char.IsUpper) ? "text-success" : "text-danger")">
+                            <i class="bi @(password.Any(char.IsUpper) ? "bi-check-circle" : "bi-x-circle")"></i>
+                            One uppercase letter
+                        </small><br/>
+                        <small class="@(password.Any(char.IsDigit) ? "text-success" : "text-danger")">
+                            <i class="bi @(password.Any(char.IsDigit) ? "bi-check-circle" : "bi-x-circle")"></i>
+                            One number
+                        </small>
+                    </div>
+                }
+            </div>
+
+            <div class="mb-3">
+                <label class="form-label" for="confirmPassword">Confirm Password</label>
+                <div class="input-group">
+                    <input type="@(showConfirmPassword ? "text" : "password")" id="confirmPassword" class="form-control"
+                           @bind="confirmPassword" @bind:event="oninput" placeholder="Confirm password" disabled="@isBusy" />
+                    <button class="btn btn-outline-secondary" type="button" @onclick="() => showConfirmPassword = !showConfirmPassword" disabled="@isBusy">
+                        <i class="bi @(showConfirmPassword ? "bi-eye-slash" : "bi-eye")"></i>
+                    </button>
+                </div>
+            </div>
+
+            @if (!string.IsNullOrEmpty(password) && !string.IsNullOrEmpty(confirmPassword) && password != confirmPassword)
+            {
+                <p class="text-danger ss-caption1 mb-3">
+                    <i class="bi bi-exclamation-triangle"></i> Passwords do not match.
+                </p>
+            }
+
+            <div class="d-grid gap-2 mb-3">
+                <button class="btn btn-primary w-100" @onclick="HandleRegister" disabled="@(!CanSubmit)">
+                    @if (isBusy)
+                    {
+                        <span class="spinner-border spinner-border-sm me-2"></span>
+                        <span>Creating account...</span>
+                    }
+                    else
+                    {
+                        <span>Create Account</span>
+                    }
+                </button>
+            </div>
+
+            <hr />
+            <div class="text-center">
+                <p>
+                    Already have an account?
+                    <a href="/auth/login">Sign In</a>
+                </p>
+            </div>
+        }
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Inject] private IAuthService AuthService { get; set; } = default!;
+    [Inject] private NavigationManager NavManager { get; set; } = default!;
+    [Inject] private SentenceStudio.Abstractions.IPreferencesService Preferences { get; set; } = default!;
+    [Inject] private ILogger<RegisterPage> Logger { get; set; } = default!;
+
+    private string displayName = "";
+    private string email = "";
+    private string password = "";
+    private string confirmPassword = "";
+    private string? errorMessage;
+    private bool isBusy;
+    private bool registrationComplete;
+    private bool showPassword;
+    private bool showConfirmPassword;
+
+    private bool IsPasswordValid =>
+        !string.IsNullOrEmpty(password)
+        && password.Length >= 8
+        && password.Any(char.IsUpper)
+        && password.Any(char.IsDigit);
+
+    private bool CanSubmit => !isBusy
+        && !string.IsNullOrWhiteSpace(displayName)
+        && !string.IsNullOrWhiteSpace(email)
+        && IsPasswordValid
+        && password == confirmPassword;
+
+    private async Task HandleRegister()
+    {
+        if (!CanSubmit) return;
+
+        isBusy = true;
+        errorMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            var result = await AuthService.RegisterAsync(email.Trim(), password, displayName.Trim());
+
+            if (result is not null)
+            {
+                Logger.LogInformation("Registered as {User}", result.UserName);
+                Preferences.Set("app_is_authenticated", true);
+
+                // If the token contains a userId|token pair, redirect to HTTP sign-in endpoint
+                // (Blazor Server can't set cookies over WebSocket)
+                if (result.AccessToken?.Contains('|') == true)
+                {
+                    var parts = result.AccessToken.Split('|', 2);
+                    var signInUrl = $"/account-action/AutoSignIn?userId={Uri.EscapeDataString(parts[0])}&token={Uri.EscapeDataString(parts[1])}&returnUrl=/onboarding";
+                    NavManager.NavigateTo(signInUrl, forceLoad: true);
+                }
+                else
+                {
+                    NavManager.NavigateTo("/onboarding", forceLoad: true);
+                }
+            }
+            else
+            {
+                // Registration succeeded but email confirmation required
+                registrationComplete = true;
+            }
+        }
+        catch (NotSupportedException)
+        {
+            errorMessage = "Registration is not available with the current authentication configuration.";
+        }
+        catch (InvalidOperationException ex)
+        {
+            errorMessage = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Registration failed");
+            errorMessage = "Registration failed. Please check your information and try again.";
+        }
+        finally
+        {
+            isBusy = false;
+            StateHasChanged();
+        }
+    }
+}

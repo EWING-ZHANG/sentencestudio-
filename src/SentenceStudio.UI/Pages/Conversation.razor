@@ -1,0 +1,2518 @@
+@page "/conversation"
+@attribute [Authorize]
+@using Microsoft.AspNetCore.Components.Web
+@using Microsoft.JSInterop
+@using SentenceStudio.Abstractions
+@using SentenceStudio.Data
+@using SentenceStudio.Services
+@using SentenceStudio.Services.Speech
+@using SentenceStudio.Services.Timer
+@using SentenceStudio.Shared.Models
+@implements IAsyncDisposable
+
+<div class="d-flex flex-column h-100 conversation-page">
+<PageHeader Title="Conversation" ShowBack="true" OnBack="GoBack">
+    <ToolbarActions>
+        <div class="d-flex align-items-center gap-2 conversation-toolbar-actions">
+            <button class="btn btn-sm @(voiceModeEnabled ? "btn-ss-primary" : "btn-outline-secondary") d-flex align-items-center gap-1"
+                    @onclick="ToggleVoiceMode"
+                    title="Hands-free voice mode">
+                <i class="bi @(voiceModeEnabled ? "bi-mic-fill" : "bi-mic-mute-fill")"></i>
+                <span class="d-none d-md-inline ss-caption1">Voice</span>
+            </button>
+
+            @if (!IsResourceMode && scenarios.Any())
+            {
+                <div class="dropdown">
+                    <button class="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1"
+                            type="button"
+                            data-bs-toggle="dropdown"
+                            aria-expanded="false"
+                            title="Change scenario">
+                        <i class="bi bi-stars"></i>
+                        <span class="d-none d-md-inline ss-caption1">@(activeScenario?.DisplayName ?? "Scenario")</span>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end conversation-toolbar-menu">
+                        @foreach (var scenario in scenarios)
+                        {
+                            var toolbarScenario = scenario;
+                            <li>
+                                <button class="dropdown-item @(toolbarScenario.Id == activeScenario?.Id ? "active" : string.Empty)"
+                                        @onclick="() => SelectScenario(toolbarScenario)">
+                                    @toolbarScenario.DisplayName
+                                </button>
+                            </li>
+                        }
+                    </ul>
+                </div>
+            }
+
+            <div class="dropdown">
+                <button class="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1"
+                        type="button"
+                        data-bs-toggle="dropdown"
+                        aria-expanded="false"
+                        title="Change language">
+                    <i class="bi bi-translate"></i>
+                    <span class="d-none d-md-inline ss-caption1">@targetLanguage</span>
+                </button>
+                <ul class="dropdown-menu dropdown-menu-end">
+                    @foreach (var lang in SentenceStudio.Common.Constants.Languages)
+                    {
+                        var language = lang;
+                        <li>
+                            <button class="dropdown-item @(language == targetLanguage ? "active" : string.Empty)"
+                                    @onclick="() => ChangeLanguage(language)">
+                                @language
+                            </button>
+                        </li>
+                    }
+                </ul>
+            </div>
+        </div>
+    </ToolbarActions>
+</PageHeader>
+
+@if (IsResourceMode && activeResource is not null && resourceConversationPack is not null && resourceConversationState is not null)
+{
+    <section class="card card-ss conversation-resource-card flex-shrink-0">
+        <div class="conversation-resource-card__header">
+            <div class="conversation-resource-card__copy">
+                <div class="conversation-resource-card__eyebrow">Text-driven conversation</div>
+                <h2 class="ss-title3 mb-2">@activeResource.Title</h2>
+                <p class="ss-body2 text-secondary-ss mb-0">@resourceConversationPack.ResourceSummary</p>
+            </div>
+
+            <div class="conversation-resource-card__actions">
+                <a class="btn btn-sm btn-outline-secondary" href="/reading?resourceId=@activeResource.Id">
+                    <i class="bi bi-book me-1"></i> Reading
+                </a>
+                <a class="btn btn-sm btn-outline-secondary" href="/resources/edit/@activeResource.Id">
+                    <i class="bi bi-pencil-square me-1"></i> Edit
+                </a>
+            </div>
+        </div>
+
+        <div class="conversation-resource-card__meta">
+            <span class="badge text-bg-light border">Focus: @GetResourceFocusLabel()</span>
+            <span class="badge text-bg-light border">Stage: @GetResourceModeLabel()</span>
+            <span class="badge text-bg-light border">Difficulty: @GetResourceDifficultyLabel()</span>
+            <span class="badge text-bg-light border">Language items: @GetCompletedTeachingPointCount() / @GetTeachingPointCount()</span>
+            <span class="badge text-bg-light border">Understanding checks: @GetCompletedCheckPointCount() / @GetCheckPointCount()</span>
+            <span class="badge text-bg-light border">Real-life topics: @GetCoveredTopicCount() / @GetTopicCount()</span>
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(resourceConversationState?.TeacherNote))
+        {
+            <div class="conversation-resource-card__note">
+                <i class="bi bi-compass me-2"></i>
+                <span>@resourceConversationState.TeacherNote</span>
+            </div>
+        }
+
+        @if (resourceConversationPack.TeachingPoints.Any())
+        {
+            <div class="conversation-resource-card__section">
+                <div class="ss-caption1 text-uppercase text-secondary-ss mb-2">Teaching points from the text</div>
+                <div class="conversation-resource-card__chips">
+                    @foreach (var point in resourceConversationPack.TeachingPoints.Take(6))
+                    {
+                        <span class="badge rounded-pill @(IsTeachingPointCompleted(point.Id) ? "text-bg-primary" : "text-bg-light border")">@point.Item</span>
+                    }
+                </div>
+            </div>
+        }
+
+        @if (resourceConversationPack.ComprehensionChecks.Any())
+        {
+            <div class="conversation-resource-card__section">
+                <div class="ss-caption1 text-uppercase text-secondary-ss mb-2">Understanding checks</div>
+                <div class="conversation-resource-card__chips">
+                    @foreach (var check in resourceConversationPack.ComprehensionChecks.Take(3))
+                    {
+                        <span class="badge rounded-pill @(IsCheckPointCompleted(check.Id) ? "text-bg-warning" : "text-bg-light border")">@check.Prompt</span>
+                    }
+                </div>
+            </div>
+        }
+
+        @if (resourceConversationPack.Topics.Any())
+        {
+            <div class="conversation-resource-card__section">
+                <div class="ss-caption1 text-uppercase text-secondary-ss mb-2">Real-life transfer</div>
+                <div class="conversation-resource-card__chips">
+                    @foreach (var topic in resourceConversationPack.Topics.Take(4))
+                    {
+                        <span class="badge rounded-pill @(IsTopicCovered(topic.Id) ? "text-bg-success" : "text-bg-light border")">@topic.Label</span>
+                    }
+                </div>
+            </div>
+        }
+    </section>
+}
+
+@if (isBusy && !chunks.Any())
+{
+    <div class="d-flex flex-column align-items-center justify-content-center flex-grow-1">
+        <div class="spinner-border text-primary mb-3" role="status"></div>
+        <p class="ss-body1 text-secondary-ss">Starting conversation...</p>
+    </div>
+}
+else
+{
+    <div class="conversation-stage">
+        @if (fromPlan)
+        {
+            <div class="flex-shrink-0">
+                <ActivityTimer IsActive="true" TargetMinutes="targetMinutes" />
+            </div>
+        }
+
+        <section class="conversation-voice-panel flex-shrink-0">
+            <div class="conversation-voice-panel__main">
+                <div class="conversation-voice-panel__chip-row">
+                    <span class="badge @GetVoiceStatusBadgeClass() conversation-status-pill">@GetVoiceStatusLabel()</span>
+                    @if (voiceInputSupported)
+                    {
+                        <span class="conversation-voice-panel__mode">
+                            @(voiceModeEnabled ? "Hands-free voice" : "Manual voice")
+                        </span>
+                    }
+                </div>
+                <p class="conversation-voice-panel__text ss-body2 mb-0">@GetVoiceStatusText()</p>
+
+                @if (!string.IsNullOrWhiteSpace(lastSpeechError))
+                {
+                    <div class="conversation-voice-panel__error ss-caption1">@lastSpeechError</div>
+                }
+            </div>
+        </section>
+
+        <div class="conversation-chat-shell">
+            <div class="d-flex flex-column gap-2 conversation-chat" @ref="chatContainer">
+                @foreach (var chunk in chunks)
+                {
+                    var isUser = chunk.Role == ConversationRole.User;
+                    <div class="d-flex @(isUser ? "justify-content-end" : "justify-content-start")">
+                        <div class="card p-3 conversation-bubble @(isUser ? "conversation-bubble--user bg-primary bg-opacity-10" : "card-ss")"
+                             style="border-radius: 20px; @(isUser ? "border-bottom-right-radius: 6px;" : "border-bottom-left-radius: 6px;")">
+                            <p class="ss-body1 mb-0">
+                                @GetDisplayedText(chunk)
+                                @if (IsTypewriterChunk(chunk))
+                                {
+                                    <span class="ms-1 conversation-caret">|</span>
+                                }
+                            </p>
+
+                            @if (chunk.GrammarCorrections?.Any() == true)
+                            {
+                                <div class="mt-2 pt-2 border-top border-secondary-subtle">
+                                    @foreach (var correction in chunk.GrammarCorrections)
+                                    {
+                                        <div class="mb-1">
+                                            <small>
+                                                <span class="text-danger text-decoration-line-through">@correction.Original</span>
+                                                -> <span class="text-success fw-bold">@correction.Corrected</span>
+                                            </small>
+                                            @if (!string.IsNullOrEmpty(correction.Explanation))
+                                            {
+                                                <br /><small class="text-secondary-ss">@correction.Explanation</small>
+                                            }
+                                        </div>
+                                    }
+                                </div>
+                            }
+
+                            @if (ShowConversationScores && chunk.Comprehension > 0)
+                            {
+                                <div class="mt-2 conversation-bubble__meta">
+                                    <small class="text-secondary-ss">Comprehension: @((int)chunk.Comprehension)%</small>
+                                </div>
+                            }
+
+                            @if (!isUser)
+                            {
+                                <button class="btn btn-sm btn-link p-0 mt-2 text-start conversation-replay-button" @onclick="() => ReplayAssistantChunk(chunk)">
+                                    <i class="bi bi-volume-up me-1"></i> Replay
+                                </button>
+                            }
+                        </div>
+                    </div>
+                }
+
+                @if (isWaitingForReply)
+                {
+                    <div class="d-flex justify-content-start">
+                        <div class="card p-3 conversation-thinking-card">
+                            <div class="d-flex gap-1">
+                                <div class="spinner-grow spinner-grow-sm text-secondary" role="status"></div>
+                                <div class="spinner-grow spinner-grow-sm text-secondary" role="status" style="animation-delay: 0.15s;"></div>
+                                <div class="spinner-grow spinner-grow-sm text-secondary" role="status" style="animation-delay: 0.3s;"></div>
+                            </div>
+                        </div>
+                    </div>
+                }
+
+                @if (ShouldShowVoiceDraftBubble())
+                {
+                    <div class="d-flex justify-content-end">
+                        <div class="card p-3 conversation-bubble conversation-bubble--user conversation-bubble--draft bg-primary bg-opacity-10"
+                             style="border-radius: 20px; border-bottom-right-radius: 6px;">
+                            <div class="conversation-bubble__draft-label">@GetVoiceDraftLabel()</div>
+                            <p class="ss-body1 mb-0">
+                                @if (string.IsNullOrWhiteSpace(userInput))
+                                {
+                                    <span class="conversation-draft-placeholder">@(isVoiceTranscribing ? "Transcribing..." : "Listening...")</span>
+                                }
+                                else
+                                {
+                                    @userInput
+                                }
+                            </p>
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+
+        <div class="conversation-dock-shell">
+            @if (isPlayingAudio)
+            {
+                <div class="conversation-playback-card">
+                    <div class="d-flex align-items-center justify-content-between gap-2">
+                        <div class="d-flex align-items-center gap-2">
+                            <div class="spinner-grow spinner-grow-sm text-primary" role="status"></div>
+                            <span class="ss-caption1 text-secondary-ss">Speaking reply...</span>
+                        </div>
+                        <button class="btn btn-sm btn-ss-secondary" @onclick="StopAudio">
+                            <i class="bi bi-stop-fill me-1"></i> Stop
+                        </button>
+                    </div>
+                </div>
+            }
+
+            <div class="card card-ss conversation-composer">
+                <div class="conversation-composer__status">
+                    <span class="badge @GetVoiceStatusBadgeClass() conversation-status-pill">@GetVoiceStatusLabel()</span>
+                    <span class="conversation-composer__status-text">@GetCompactVoiceStatusText()</span>
+                </div>
+
+                @if (!string.IsNullOrWhiteSpace(lastSpeechError))
+                {
+                    <div class="conversation-composer__status-error ss-caption1">@lastSpeechError</div>
+                }
+
+                @if (!IsResourceMode && showQuickPhrases)
+                {
+                    <div class="d-flex flex-wrap gap-2 mb-3 conversation-quick-phrases">
+                        @foreach (var phrase in VisibleQuickPhrases)
+                        {
+                            var quickPhrase = phrase;
+                            <button class="btn btn-sm btn-outline-secondary" @onclick="() => UseQuickPhrase(quickPhrase)">
+                                @quickPhrase
+                            </button>
+                        }
+                    </div>
+                }
+                else if (IsResourceMode && VisibleResourceSuggestions.Any())
+                {
+                    <div class="mb-3 conversation-suggestion-strip">
+                        <div class="ss-caption1 text-uppercase text-secondary-ss mb-2">@GetResourceSuggestionLabel()</div>
+                        <div class="d-flex flex-wrap gap-2 conversation-quick-phrases">
+                            @foreach (var suggestion in VisibleResourceSuggestions)
+                            {
+                                var quickReply = suggestion;
+                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => UseQuickPhrase(quickReply)">
+                                    @quickReply
+                                </button>
+                            }
+                        </div>
+                    </div>
+                }
+
+                <div class="d-flex gap-2 align-items-stretch conversation-input-row">
+                    @if (voiceInputSupported)
+                    {
+                        <button class="btn @(isListening ? "btn-danger" : "btn-ss-primary") conversation-mic-button"
+                                @onclick="ToggleVoiceCapture"
+                                title="Start or stop voice input"
+                                disabled="@isWaitingForReply">
+                            <i class="bi @(isListening ? "bi-stop-circle-fill" : "bi-mic-fill")"></i>
+                        </button>
+                    }
+
+                    <div class="flex-grow-1 conversation-input-wrap">
+                        <input type="text"
+                               class="form-control form-control-ss conversation-input"
+                               value="@userInput"
+                               @oninput="OnInput"
+                               @onkeydown="HandleKeyDown"
+                               placeholder="@GetInputPlaceholder()"
+                               disabled="@isWaitingForReply" />
+                    </div>
+
+                    @if (!IsResourceMode)
+                    {
+                        <button class="btn btn-ss-secondary conversation-quick-button"
+                                @onclick="ToggleQuickPhrases"
+                                title="Quick phrases"
+                                disabled="@isWaitingForReply">
+                            <i class="bi bi-chat-quote"></i>
+                        </button>
+                    }
+                    <button class="btn btn-ss-primary conversation-send-button"
+                            @onclick="SendMessage"
+                            disabled="@(isWaitingForReply || string.IsNullOrWhiteSpace(userInput))">
+                        <span class="d-none d-sm-inline">Send</span>
+                        <i class="bi bi-arrow-up-short d-sm-none"></i>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+</div>
+
+<style>
+    .conversation-page {
+        min-height: 0;
+        gap: 0.85rem;
+    }
+
+    .conversation-stage {
+        display: flex;
+        flex: 1 1 auto;
+        flex-direction: column;
+        gap: 0.85rem;
+        min-height: 0;
+    }
+
+    .conversation-toolbar-actions {
+        flex-wrap: wrap;
+        justify-content: flex-end;
+    }
+
+    .conversation-toolbar-menu {
+        max-height: 18rem;
+        overflow-y: auto;
+    }
+
+    .conversation-voice-panel {
+        display: flex;
+        align-items: center;
+        justify-content: flex-start;
+        gap: 0.9rem;
+        padding: 0.9rem 1rem;
+        border: 1px solid var(--ss-shell-stroke);
+        border-radius: 22px;
+        background:
+            linear-gradient(160deg,
+                rgba(var(--bs-secondary-bg-rgb), 0.94),
+                rgba(var(--bs-secondary-bg-rgb), 0.78));
+        box-shadow: var(--ss-shell-shadow);
+    }
+
+    .conversation-voice-panel__main {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 0.45rem;
+    }
+
+    .conversation-voice-panel__chip-row {
+        display: flex;
+        align-items: center;
+        gap: 0.55rem;
+        flex-wrap: wrap;
+    }
+
+    .conversation-status-pill {
+        padding: 0.45rem 0.72rem;
+        border-radius: 999px;
+        font-weight: 700;
+    }
+
+    .conversation-voice-panel__mode {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.35rem 0.65rem;
+        border-radius: 999px;
+        background: rgba(var(--bs-primary-rgb), 0.08);
+        color: var(--bs-primary);
+        font-size: 0.78rem;
+        font-weight: 600;
+    }
+
+    .conversation-voice-panel__text {
+        max-width: 42rem;
+        color: var(--bs-secondary-color);
+    }
+
+    .conversation-voice-panel__error {
+        color: var(--bs-warning);
+    }
+
+    .conversation-resource-card {
+        padding: 1rem 1.05rem;
+        gap: 0.9rem;
+    }
+
+    .conversation-resource-card__header {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 1rem;
+    }
+
+        .conversation-resource-card__copy {
+        min-width: 0;
+    }
+
+    .conversation-resource-card__copy .ss-body2 {
+        display: -webkit-box;
+        -webkit-line-clamp: 3;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+    }
+
+    .conversation-resource-card__eyebrow {
+        margin-bottom: 0.3rem;
+        font-size: 0.74rem;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--bs-primary);
+    }
+
+    .conversation-resource-card__actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 0.55rem;
+        flex-shrink: 0;
+    }
+
+    .conversation-resource-card__meta,
+    .conversation-resource-card__chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.55rem;
+    }
+
+    .conversation-resource-card__note {
+        display: flex;
+        align-items: flex-start;
+        padding: 0.8rem 0.9rem;
+        border-radius: 18px;
+        background: rgba(var(--bs-primary-rgb), 0.06);
+        color: var(--bs-secondary-color);
+    }
+
+    .conversation-resource-card__section + .conversation-resource-card__section {
+        margin-top: 0.9rem;
+    }
+
+    .conversation-chat-shell {
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+    }
+
+    .conversation-chat {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow: auto;
+        padding: 0.2rem 0.15rem calc(10rem + env(safe-area-inset-bottom, 0px));
+        scroll-padding-bottom: calc(10rem + env(safe-area-inset-bottom, 0px));
+    }
+
+    .conversation-bubble {
+        width: min(100%, 34rem);
+        max-width: 78%;
+        word-break: break-word;
+        overflow-wrap: anywhere;
+        border: 1px solid rgba(var(--bs-border-color-rgb), 0.7);
+        box-shadow: 0 14px 36px rgba(15, 23, 42, 0.08);
+    }
+
+    .conversation-bubble--draft {
+        border-style: dashed;
+        border-color: rgba(var(--bs-primary-rgb), 0.2);
+        box-shadow: 0 18px 38px rgba(37, 99, 235, 0.1);
+    }
+
+    .conversation-bubble__draft-label {
+        margin-bottom: 0.4rem;
+        font-size: 0.72rem;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--bs-primary);
+    }
+
+    .conversation-draft-placeholder {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.42rem;
+        color: var(--ss-text-secondary);
+    }
+
+    .conversation-draft-placeholder::after {
+        content: "";
+        width: 0.52rem;
+        height: 0.52rem;
+        border-radius: 999px;
+        background: rgba(var(--bs-danger-rgb), 0.88);
+        box-shadow: 0 0 0 0 rgba(var(--bs-danger-rgb), 0.32);
+        animation: conversation-pulse 1.12s ease-out infinite;
+    }
+
+    .conversation-bubble__meta {
+        opacity: 0.85;
+    }
+
+    .conversation-bubble--user {
+        border-color: rgba(var(--bs-primary-rgb), 0.18);
+    }
+
+    .conversation-replay-button {
+        font-weight: 600;
+    }
+
+    .conversation-caret {
+        opacity: 0.8;
+        animation: conversation-caret-blink 1s steps(1) infinite;
+    }
+
+    .conversation-input-wrap {
+        min-width: 0;
+    }
+
+    .conversation-thinking-card {
+        border-radius: 20px;
+        border-bottom-left-radius: 6px;
+        border: 1px solid rgba(var(--bs-border-color-rgb), 0.7);
+        background: rgba(var(--bs-secondary-bg-rgb), 0.92);
+        box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+    }
+
+    .conversation-dock-shell {
+        position: sticky;
+        bottom: calc(-1rem + env(safe-area-inset-bottom, 0px));
+        z-index: 8;
+        margin: 0 -1rem -1rem;
+        padding: 0.6rem 1rem calc(0.95rem + env(safe-area-inset-bottom, 0px));
+        background:
+            linear-gradient(180deg,
+                rgba(var(--bs-body-bg-rgb), 0),
+                rgba(var(--bs-body-bg-rgb), 0.72) 26%,
+                rgba(var(--bs-body-bg-rgb), 0.92));
+        backdrop-filter: blur(24px);
+        -webkit-backdrop-filter: blur(24px);
+    }
+
+    .conversation-composer {
+        overflow: hidden;
+        padding: 1rem;
+        border-radius: 28px;
+        border: 1px solid var(--ss-shell-stroke);
+        background:
+            linear-gradient(180deg,
+                rgba(var(--bs-secondary-bg-rgb), 0.96),
+                rgba(var(--bs-secondary-bg-rgb), 0.84));
+        box-shadow: var(--ss-shell-shadow-strong);
+    }
+
+    .conversation-composer__status {
+        display: none;
+        align-items: center;
+        gap: 0.55rem;
+        margin-bottom: 0.75rem;
+    }
+
+    .conversation-composer__status-text {
+        min-width: 0;
+        font-size: 0.82rem;
+        color: var(--bs-secondary-color);
+        line-height: 1.35;
+    }
+
+    .conversation-composer__status-error {
+        display: none;
+        margin-top: -0.2rem;
+        margin-bottom: 0.75rem;
+        color: var(--bs-warning);
+    }
+
+    .conversation-input {
+        min-height: 3.2rem;
+        border-radius: 18px;
+        padding-left: 1rem;
+        padding-right: 1rem;
+    }
+
+    .conversation-input-row {
+        align-items: center;
+    }
+
+    .conversation-mic-button {
+        width: 3.4rem;
+        min-width: 3.4rem;
+        height: 3.4rem;
+        padding: 0;
+        border-radius: 18px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 1.2rem;
+        box-shadow: 0 14px 30px rgba(var(--bs-primary-rgb), 0.24);
+    }
+
+    .conversation-quick-button,
+    .conversation-send-button {
+        min-height: 3.4rem;
+        border-radius: 18px;
+        font-weight: 700;
+        white-space: nowrap;
+    }
+
+    .conversation-quick-button {
+        min-width: 3.4rem;
+        padding-inline: 0.9rem;
+    }
+
+    .conversation-send-button {
+        min-width: 5.6rem;
+        padding-inline: 1.15rem;
+    }
+
+    .conversation-playback-card {
+        display: flex;
+        align-items: center;
+        margin-bottom: 0.6rem;
+        padding: 0.8rem 0.95rem;
+        border: 1px solid var(--ss-shell-stroke);
+        border-radius: 22px;
+        background: rgba(var(--bs-secondary-bg-rgb), 0.9);
+        box-shadow: var(--ss-shell-shadow);
+    }
+
+    @@keyframes conversation-pulse {
+        0% {
+            transform: scale(0.86);
+            box-shadow: 0 0 0 0 rgba(var(--bs-danger-rgb), 0.28);
+        }
+        70% {
+            transform: scale(1);
+            box-shadow: 0 0 0 0.55rem rgba(var(--bs-danger-rgb), 0);
+        }
+        100% {
+            transform: scale(0.86);
+            box-shadow: 0 0 0 0 rgba(var(--bs-danger-rgb), 0);
+        }
+    }
+
+    @@keyframes conversation-caret-blink {
+        50% {
+            opacity: 0.2;
+        }
+    }
+
+    @@media (max-width: 767.98px) {
+        .conversation-voice-panel {
+            display: none;
+        }
+
+        .conversation-page {
+            gap: 0.7rem;
+        }
+
+        .conversation-toolbar-actions {
+            width: 100%;
+            justify-content: stretch;
+        }
+
+        .conversation-toolbar-actions > * {
+            flex: 1 1 calc(50% - 0.5rem);
+            min-width: 0;
+        }
+
+        .conversation-voice-panel {
+            padding: 0.72rem 0.85rem;
+            border-radius: 18px;
+        }
+
+        .conversation-resource-card__header {
+            flex-direction: column;
+        }
+
+        .conversation-resource-card__meta {
+            display: none;
+        }
+
+        .conversation-resource-card__actions {
+            width: 100%;
+            justify-content: stretch;
+        }
+
+        .conversation-resource-card__actions > * {
+            flex: 1 1 calc(50% - 0.35rem);
+            min-width: 0;
+        }
+
+        .conversation-voice-panel__text {
+            font-size: 0.84rem;
+            line-height: 1.35;
+        }
+
+        .conversation-bubble {
+            max-width: 100%;
+        }
+
+        .conversation-chat {
+            padding-bottom: calc(11.5rem + env(safe-area-inset-bottom, 0px));
+            scroll-padding-bottom: calc(11.5rem + env(safe-area-inset-bottom, 0px));
+        }
+
+        .conversation-dock-shell {
+            position: fixed;
+            left: max(0.75rem, env(safe-area-inset-left, 0px));
+            right: max(0.75rem, env(safe-area-inset-right, 0px));
+            bottom: 0;
+            margin: 0;
+            padding: 0.45rem 0 calc(0.75rem + env(safe-area-inset-bottom, 0px));
+            background:
+                linear-gradient(180deg,
+                    rgba(var(--bs-body-bg-rgb), 0),
+                    rgba(var(--bs-body-bg-rgb), 0.78) 26%,
+                    rgba(var(--bs-body-bg-rgb), 0.96));
+        }
+
+        .conversation-composer__status,
+        .conversation-composer__status-error,
+        .conversation-suggestion-strip,
+        .conversation-playback-card {
+            display: none !important;
+        }
+
+        .conversation-voice-panel__mode,
+        .conversation-voice-panel__error {
+            display: none;
+        }
+
+        .conversation-resource-card {
+            gap: 0.75rem;
+            padding: 0.95rem 1rem;
+        }
+
+        .conversation-resource-card__meta,
+        .conversation-resource-card__section {
+            display: none;
+        }
+
+        .conversation-resource-card__actions,
+        .conversation-replay-button {
+            display: none !important;
+        }
+
+        .conversation-quick-phrases {
+            flex-wrap: nowrap !important;
+            overflow-x: auto;
+            padding-bottom: 0.25rem;
+            margin-left: -0.1rem;
+            margin-right: -0.1rem;
+        }
+
+        .conversation-quick-phrases .btn {
+            flex: 0 0 auto;
+            white-space: nowrap;
+        }
+
+        .conversation-input-row {
+            display: grid;
+            grid-template-columns: 3.4rem minmax(0, 1fr) auto;
+            grid-template-areas: "mic input send";
+            gap: 0.75rem;
+            align-items: stretch;
+        }
+
+        .conversation-mic-button {
+            grid-area: mic;
+        }
+
+        .conversation-input-wrap {
+            grid-area: input;
+        }
+
+        .conversation-quick-button,
+        .conversation-send-button {
+            min-width: 0;
+        }
+
+        .conversation-quick-button {
+            display: none;
+        }
+
+        .conversation-send-button {
+            grid-area: send;
+        }
+
+        .conversation-composer {
+            padding: 0.78rem;
+            border-radius: 22px;
+        }
+
+        .conversation-input {
+            min-height: 3rem;
+        }
+
+        .conversation-bubble--draft {
+            margin-bottom: 0.2rem;
+        }
+    }
+</style>
+
+@code {
+    private const string DefaultConversationLanguage = "English";
+    private const string ConversationLanguagePreferenceKey = "conversation_target_language";
+    private const int VoiceTurnSilenceDelayMs = 1700;
+    private const int VoiceAutoResumeDelayMs = 650;
+    private const bool ShowConversationScores = false;
+
+    private static readonly IReadOnlyDictionary<string, string[]> QuickPhrasesByLanguage =
+        new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["English"] =
+            [
+                "What is this?",
+                "Can you explain in more detail?",
+                "I understand.",
+                "Please say that again.",
+                "I only speak a little.",
+                "Thank you for helping.",
+                "Please speak more slowly.",
+                "What does that mean?"
+            ],
+            ["Korean"] =
+            [
+                "鞚搓矊 氕愳槇鞖?",
+                "雿?鞛愳劯頌?靹る獏頃?欤检劯鞖?",
+                "鞚错暣頃挫殧.",
+                "雼れ嫓 毵愴暣 欤检劯鞖?",
+                "臁瓣笀毵?頃?靾?鞛堨柎鞖?",
+                "霃勳檧欷橃劀 臧愳偓頃╇媹雼?",
+                "觳滌矞頌?毵愴暣 欤检劯鞖?",
+                "攴戈矊 氍挫姩 霚混澊鞐愳殧?"
+            ]
+        };
+
+    [SupplyParameterFromQuery(Name = "scenarioId")]
+    public int? ScenarioIdParam { get; set; }
+
+    [SupplyParameterFromQuery(Name = "fromPlan")]
+    public bool FromPlanParam { get; set; }
+
+    [SupplyParameterFromQuery(Name = "targetMinutes")]
+    public int? TargetMinutesParam { get; set; }
+
+    [SupplyParameterFromQuery(Name = "planItemId")]
+    public string? PlanItemId { get; set; }
+
+    [SupplyParameterFromQuery(Name = "resourceId")]
+    public string? ResourceIdParam { get; set; }
+
+    [Inject] private ConversationService ConversationSvc { get; set; } = default!;
+    [Inject] private IScenarioService ScenarioSvc { get; set; } = default!;
+    [Inject] private ElevenLabsSpeechService SpeechService { get; set; } = default!;
+    [Inject] private SpeechVoicePreferences VoicePrefs { get; set; } = default!;
+    [Inject] private UserProfileRepository ProfileRepo { get; set; } = default!;
+    [Inject] private LearningResourceRepository ResourceRepo { get; set; } = default!;
+    [Inject] private IPreferencesService Preferences { get; set; } = default!;
+    [Inject] private NavigationManager NavManager { get; set; } = default!;
+    [Inject] private ToastService Toast { get; set; } = default!;
+    [Inject] private SentenceStudio.WebUI.Services.JsInteropService JsInterop { get; set; } = default!;
+    [Inject] private IJSRuntime JS { get; set; } = default!;
+    [Inject] private ILogger<Conversation> Logger { get; set; } = default!;
+    [Inject] private IActivityTimerService ActivityTimer { get; set; } = default!;
+
+    private bool isBusy;
+    private bool isWaitingForReply;
+    private bool isPlayingAudio;
+    private bool isListening;
+    private bool isAssistantSpeaking;
+    private bool isVoiceDraftActive;
+    private bool isVoiceTranscribing;
+    private bool showQuickPhrases;
+    private bool fromPlan;
+    private bool canUseJsInterop;
+    private bool voiceInputSupported;
+    private bool microphoneAccessSupported;
+    private bool isSecureConversationContext;
+    private bool voiceModeEnabled = true;
+    private bool hasActivatedVoiceSession;
+    private bool hasPlayedOpeningMessage;
+    private bool receivedFinalTranscriptDuringCurrentListeningSession;
+    private bool pendingResumeListening;
+    private bool suppressActivePlaybackErrors;
+    private bool pendingScrollToBottom;
+    private bool disposed;
+    private int targetMinutes;
+    private string userInput = string.Empty;
+    private string targetLanguage = DefaultConversationLanguage;
+    private string voiceId = string.Empty;
+    private string lastSpeechError = string.Empty;
+    private string microphonePermissionState = "unknown";
+    private string? lastSpeechErrorCode;
+    private string? activePlaybackChunkId;
+    private string activePlaybackFullText = string.Empty;
+    private double activePlaybackDurationSeconds;
+    private int activePlaybackVisibleLength;
+    private CancellationTokenSource? typewriterAnimationCts;
+    private CancellationTokenSource? playbackCompletionCts;
+
+    private readonly Dictionary<string, string> displayTextOverrides = new(StringComparer.Ordinal);
+    private readonly List<ConversationChunk> chunks = [];
+    private List<ConversationScenario> scenarios = [];
+    private ConversationScenario? activeScenario;
+    private LearningResource? activeResource;
+    private string? resourceConversationId;
+    private ResourceConversationPack? resourceConversationPack;
+    private ResourceConversationState? resourceConversationState;
+    private ElementReference chatContainer;
+    private DotNetObjectReference<Conversation>? dotNetRef;
+
+    private IReadOnlyList<string> VisibleQuickPhrases => GetQuickPhrases(targetLanguage);
+    private IReadOnlyList<string> VisibleResourceSuggestions =>
+        resourceConversationState?.SuggestedReplies?
+            .Where(reply => !string.IsNullOrWhiteSpace(reply))
+            .Select(reply => reply.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(3)
+            .ToArray()
+        ?? Array.Empty<string>();
+    private bool IsResourceMode =>
+        activeResource is not null &&
+        resourceConversationPack is not null &&
+        resourceConversationState is not null &&
+        !string.IsNullOrWhiteSpace(resourceConversationId);
+
+    private void ToggleQuickPhrases() => showQuickPhrases = !showQuickPhrases;
+
+    private void UseQuickPhrase(string phrase)
+    {
+        userInput = phrase;
+        isVoiceDraftActive = false;
+        showQuickPhrases = false;
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        Logger.LogInformation("Conversation initialized for plan item {PlanItemId}", PlanItemId ?? "(none)");
+
+        if (!string.IsNullOrEmpty(PlanItemId))
+        {
+            ActivityTimer.StartSession("Conversation", PlanItemId);
+        }
+
+        fromPlan = FromPlanParam;
+        targetMinutes = TargetMinutesParam ?? 15;
+
+        try
+        {
+            var profile = await ProfileRepo.GetAsync();
+            targetLanguage = LoadConversationLanguage(profile);
+
+            if (!string.IsNullOrWhiteSpace(ResourceIdParam))
+            {
+                activeResource = await ResourceRepo.GetResourceAsync(ResourceIdParam);
+                if (activeResource is null)
+                {
+                    Toast.ShowError("The selected text could not be loaded for conversation.");
+                    NavManager.NavigateTo("/");
+                    return;
+                }
+
+                if (!string.IsNullOrWhiteSpace(activeResource.Language))
+                {
+                    targetLanguage = NormalizeLanguage(activeResource.Language);
+                }
+            }
+
+            voiceId = VoicePrefs.GetVoiceForLanguage(targetLanguage);
+
+            scenarios = await ScenarioSvc.GetAllScenariosAsync() ?? [];
+
+            if (ScenarioIdParam is not null and > 0)
+            {
+                activeScenario = scenarios.FirstOrDefault(s => s.Id == ScenarioIdParam.Value);
+            }
+
+            activeScenario ??= scenarios.FirstOrDefault();
+
+            await StartConversation();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to initialize conversation");
+            Toast.ShowError("Could not start conversation.");
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            canUseJsInterop = true;
+            await EnsureSpeechInteropConfiguredAsync();
+            await RefreshMicrophonePermissionStateAsync();
+            pendingScrollToBottom = true;
+            await InvokeAsync(StateHasChanged);
+        }
+
+        if (pendingScrollToBottom)
+        {
+            await ScrollChatToBottomAsync();
+        }
+    }
+
+    private async Task ChangeLanguage(string language)
+    {
+        if (language == targetLanguage)
+        {
+            return;
+        }
+
+        targetLanguage = NormalizeLanguage(language);
+        voiceId = VoicePrefs.GetVoiceForLanguage(targetLanguage);
+        Preferences.Set(ConversationLanguagePreferenceKey, targetLanguage);
+
+        if (canUseJsInterop)
+        {
+            await EnsureSpeechInteropConfiguredAsync();
+        }
+
+        await StartConversation();
+    }
+
+    private async Task StartConversation()
+    {
+        isBusy = true;
+        showQuickPhrases = false;
+        lastSpeechError = string.Empty;
+
+        await StopVoiceCaptureAsync(preserveWarmStream: voiceModeEnabled && hasActivatedVoiceSession);
+        await StopAudio();
+
+        try
+        {
+            chunks.Clear();
+            displayTextOverrides.Clear();
+            ClearTypewriterState(revealFullText: true);
+            hasPlayedOpeningMessage = false;
+            resourceConversationId = null;
+            resourceConversationPack = null;
+            resourceConversationState = null;
+
+            string opening;
+            if (activeResource is not null)
+            {
+                var resourceSession = await ConversationSvc.StartResourceConversationAsync(activeResource.Id, targetLanguage);
+                resourceConversationId = resourceSession.ConversationId;
+                resourceConversationState = resourceSession.State;
+                resourceConversationPack = resourceSession.State.Pack;
+                opening = resourceSession.OpeningMessage;
+            }
+            else
+            {
+                opening = await ConversationSvc.StartConversation(activeScenario, targetLanguage);
+            }
+
+            if (string.IsNullOrWhiteSpace(opening))
+            {
+                Toast.ShowError("Conversation did not return an opening message.");
+                return;
+            }
+
+            chunks.Add(new ConversationChunk
+            {
+                Text = opening,
+                Author = GetAssistantName(),
+                Role = ConversationRole.Assistant,
+                SentTime = DateTime.Now
+            });
+
+            QueueScrollToBottom();
+
+            if (voiceModeEnabled && hasActivatedVoiceSession && HasGrantedMicrophonePermission)
+            {
+                await PlayAssistantReplyAsync(chunks[0], restartListeningAfterPlayback: voiceInputSupported, useTypewriter: false, suppressErrors: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to start conversation");
+            Toast.ShowError("Error starting conversation.");
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task SendMessage()
+    {
+        await SendMessageCoreAsync(userInput, fromSpeech: false);
+    }
+
+    private async Task SendMessageCoreAsync(string rawMessage, bool fromSpeech)
+    {
+        if (isWaitingForReply)
+        {
+            return;
+        }
+
+        var message = rawMessage?.Trim();
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return;
+        }
+
+        await StopVoiceCaptureAsync();
+
+        if (isAssistantSpeaking)
+        {
+            await StopAudio();
+        }
+
+        isVoiceDraftActive = false;
+        userInput = string.Empty;
+        lastSpeechError = string.Empty;
+        showQuickPhrases = false;
+
+        var userChunk = new ConversationChunk
+        {
+            Text = message,
+            Author = "Me",
+            Role = ConversationRole.User,
+            SentTime = DateTime.Now
+        };
+
+        chunks.Add(userChunk);
+        QueueScrollToBottom();
+        isWaitingForReply = true;
+        StateHasChanged();
+
+        try
+        {
+            Reply reply;
+            if (activeResource is not null &&
+                resourceConversationState is not null &&
+                !string.IsNullOrWhiteSpace(resourceConversationId))
+            {
+                var resourceTurn = await ConversationSvc.ContinueResourceConversationAsync(resourceConversationId, chunks, targetLanguage);
+                ApplyResourceConversationTurn(resourceTurn);
+                reply = new Reply
+                {
+                    Message = resourceTurn.Message,
+                    GrammarCorrections = []
+                };
+            }
+            else
+            {
+                reply = await ConversationSvc.ContinueConversation(chunks, activeScenario, targetLanguage);
+            }
+
+            if (reply.GrammarCorrections?.Any() == true)
+            {
+                userChunk.GrammarCorrections = reply.GrammarCorrections;
+            }
+
+            if (ShowConversationScores)
+            {
+                userChunk.Comprehension = reply.Comprehension;
+            }
+
+            if (string.IsNullOrWhiteSpace(reply.Message))
+            {
+                Toast.ShowError("Conversation did not return a reply.");
+                return;
+            }
+
+            var assistantChunk = new ConversationChunk
+            {
+                Text = reply.Message,
+                Author = GetAssistantName(),
+                Role = ConversationRole.Assistant,
+                SentTime = DateTime.Now
+            };
+
+            chunks.Add(assistantChunk);
+            QueueScrollToBottom();
+            isWaitingForReply = false;
+            StateHasChanged();
+
+            await PlayAssistantReplyAsync(
+                assistantChunk,
+                restartListeningAfterPlayback: voiceModeEnabled && hasActivatedVoiceSession && HasGrantedMicrophonePermission,
+                useTypewriter: true,
+                suppressErrors: false);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to get reply");
+            Toast.ShowError(fromSpeech
+                ? "Voice reply failed. You can try speaking again or type your message."
+                : "Error getting response. Please try again.");
+        }
+        finally
+        {
+            isWaitingForReply = false;
+        }
+    }
+
+    private async Task ReplayAssistantChunk(ConversationChunk chunk)
+    {
+        await PlayAssistantReplyAsync(chunk, restartListeningAfterPlayback: false, useTypewriter: false, suppressErrors: false);
+    }
+
+    private async Task PlayAssistantReplyAsync(
+        ConversationChunk chunk,
+        bool restartListeningAfterPlayback,
+        bool useTypewriter,
+        bool suppressErrors)
+    {
+        if (string.IsNullOrWhiteSpace(chunk.Text))
+        {
+            return;
+        }
+
+        await StopVoiceCaptureAsync(preserveWarmStream: restartListeningAfterPlayback);
+        await StopAudio();
+
+        pendingResumeListening = restartListeningAfterPlayback && voiceInputSupported;
+        suppressActivePlaybackErrors = suppressErrors;
+        isPlayingAudio = true;
+        isAssistantSpeaking = true;
+        hasPlayedOpeningMessage |= chunks.Count > 0 && chunks[0].Id == chunk.Id;
+
+        BeginTypewriter(chunk, useTypewriter);
+        QueueScrollToBottom();
+        StateHasChanged();
+
+        try
+        {
+            var selectedVoiceId = string.IsNullOrWhiteSpace(voiceId)
+                ? EdgeTtsVoiceCatalog.GetDefaultVoiceId(targetLanguage)
+                : EdgeTtsVoiceCatalog.NormalizeVoiceId(voiceId, targetLanguage);
+
+            var stream = await SpeechService.TextToSpeechAsync(chunk.Text, selectedVoiceId);
+            if (stream is null || stream == Stream.Null)
+            {
+                var browserSpeechStarted = await TrySpeakAssistantChunkInBrowserAsync(chunk);
+                if (!browserSpeechStarted)
+                {
+                    throw new InvalidOperationException("Audio is unavailable right now.");
+                }
+
+                return;
+            }
+
+            using var buffer = new MemoryStream();
+            await stream.CopyToAsync(buffer);
+            if (buffer.Length == 0)
+            {
+                throw new InvalidOperationException("Speech synthesis returned empty audio.");
+            }
+
+            if (!canUseJsInterop)
+            {
+                throw new InvalidOperationException("Audio playback is not ready yet.");
+            }
+
+            var base64 = Convert.ToBase64String(buffer.ToArray());
+            var duration = await JS.InvokeAsync<double>("audioInterop.loadFromBase64", base64, "audio/mpeg");
+            if (duration <= 0)
+            {
+                var browserSpeechStarted = await TrySpeakAssistantChunkInBrowserAsync(chunk);
+                if (!browserSpeechStarted)
+                {
+                    throw new InvalidOperationException("Audio failed to load in the browser.");
+                }
+
+                return;
+            }
+
+            activePlaybackDurationSeconds = duration;
+            StartTypewriterFallbackAnimation(duration);
+            dotNetRef ??= DotNetObjectReference.Create(this);
+            await JS.InvokeVoidAsync("audioInterop.startTimeTracking", dotNetRef, 80);
+            var played = await JS.InvokeAsync<bool>("audioInterop.play");
+            if (!played)
+            {
+                await JS.InvokeVoidAsync("audioInterop.stopTimeTracking");
+                var browserSpeechStarted = await TrySpeakAssistantChunkInBrowserAsync(chunk);
+                if (!browserSpeechStarted)
+                {
+                    throw new InvalidOperationException("Browser audio playback was blocked and speech fallback is unavailable.");
+                }
+            }
+
+            SchedulePlaybackCompletionFallback(duration);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to play assistant audio");
+            await CompletePlaybackAsync(revealFullText: true, restartListening: pendingResumeListening);
+
+            if (!suppressErrors)
+            {
+                lastSpeechError = "Audio could not start automatically on this browser. The reply text is still here, and you can tap Replay to try the voice again.";
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+    }
+
+    private async Task<bool> TrySpeakAssistantChunkInBrowserAsync(ConversationChunk chunk)
+    {
+        if (!canUseJsInterop || string.IsNullOrWhiteSpace(chunk.Text))
+        {
+            return false;
+        }
+
+        await EnsureSpeechInteropConfiguredAsync();
+        dotNetRef ??= DotNetObjectReference.Create(this);
+        var started = await JsInterop.SpeakConversationTextAsync(chunk.Text, targetLanguage, dotNetRef);
+        if (started)
+        {
+            StartTypewriterFallbackAnimation(EstimateSpeechDurationSeconds(chunk.Text));
+        }
+
+        return started;
+    }
+
+    private async Task ToggleVoiceMode()
+    {
+        voiceModeEnabled = !voiceModeEnabled;
+
+        if (!voiceModeEnabled)
+        {
+            await StopVoiceCaptureAsync();
+            return;
+        }
+
+        hasActivatedVoiceSession = true;
+        lastSpeechError = string.Empty;
+
+        if (!voiceInputSupported)
+        {
+            lastSpeechErrorCode = microphoneAccessSupported ? "speech-recognition-unsupported" : "service-not-allowed";
+            lastSpeechError = BuildMicrophonePermissionMessage(microphoneAccessSupported
+                ? "speech-recognition-unsupported"
+                : "unsupported");
+            Toast.ShowError(lastSpeechError);
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        if (!await EnsureMicrophonePermissionAsync(promptIfNeeded: true))
+        {
+            Toast.ShowError(lastSpeechError);
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        if (!hasPlayedOpeningMessage && chunks.Count == 1 && chunks[0].Role == ConversationRole.Assistant)
+        {
+            await PlayAssistantReplyAsync(chunks[0], restartListeningAfterPlayback: true, useTypewriter: false, suppressErrors: true);
+            return;
+        }
+
+        if (!isWaitingForReply && !isAssistantSpeaking)
+        {
+            await StartVoiceCaptureAsync();
+        }
+    }
+
+    private async Task ToggleVoiceCapture()
+    {
+        if (!voiceInputSupported)
+        {
+            lastSpeechErrorCode = microphoneAccessSupported ? "speech-recognition-unsupported" : "service-not-allowed";
+            lastSpeechError = BuildMicrophonePermissionMessage(microphoneAccessSupported
+                ? "speech-recognition-unsupported"
+                : "unsupported");
+            Toast.ShowError(lastSpeechError);
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        if (isListening)
+        {
+            await StopVoiceCaptureAsync(preserveWarmStream: voiceModeEnabled && hasActivatedVoiceSession);
+            return;
+        }
+
+        hasActivatedVoiceSession = true;
+
+        if (isAssistantSpeaking)
+        {
+            await StopAudio();
+        }
+
+        if (!await EnsureMicrophonePermissionAsync(promptIfNeeded: true))
+        {
+            Toast.ShowError(lastSpeechError);
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        await StartVoiceCaptureAsync();
+    }
+
+    private async Task StartVoiceCaptureAsync()
+    {
+        if (!canUseJsInterop || isWaitingForReply || isAssistantSpeaking || disposed)
+        {
+            return;
+        }
+
+        await EnsureSpeechInteropConfiguredAsync();
+        if (!voiceInputSupported)
+        {
+            return;
+        }
+
+        receivedFinalTranscriptDuringCurrentListeningSession = false;
+        lastSpeechError = string.Empty;
+        lastSpeechErrorCode = null;
+
+        if (!HasGrantedMicrophonePermission)
+        {
+            lastSpeechErrorCode = "not-allowed";
+            lastSpeechError = BuildMicrophonePermissionMessage(microphonePermissionState);
+            StateHasChanged();
+            return;
+        }
+
+        var started = await JsInterop.StartConversationSpeechRecognitionAsync(targetLanguage);
+        if (!started && !disposed)
+        {
+            await Task.Delay(420);
+            started = await JsInterop.StartConversationSpeechRecognitionAsync(targetLanguage);
+        }
+
+        if (!started)
+        {
+            lastSpeechErrorCode = "start-failed";
+            lastSpeechError = "Voice input could not be started. Tap the mic again and allow microphone access.";
+            StateHasChanged();
+        }
+    }
+
+    private async Task StopVoiceCaptureAsync(bool preserveWarmStream = false)
+    {
+        isListening = false;
+
+        if (!canUseJsInterop)
+        {
+            return;
+        }
+
+        try
+        {
+            await JsInterop.StopConversationSpeechRecognitionAsync(preserveWarmStream);
+        }
+        catch (Exception ex) when (IsBenignJsInteropShutdownException(ex))
+        {
+            Logger.LogDebug(ex, "Skipping speech recognition shutdown because the component is not interactive.");
+        }
+    }
+
+    private async Task EnsureSpeechInteropConfiguredAsync()
+    {
+        dotNetRef ??= DotNetObjectReference.Create(this);
+        voiceInputSupported = await JsInterop.ConfigureConversationSpeechAsync(dotNetRef, targetLanguage, VoiceTurnSilenceDelayMs);
+        var capabilities = await JsInterop.GetConversationSpeechCapabilitiesAsync();
+        isSecureConversationContext = capabilities.IsSecureContext;
+        microphoneAccessSupported = capabilities.SupportsMicrophoneAccess;
+
+        if (!string.IsNullOrWhiteSpace(capabilities.PermissionState) &&
+            !string.Equals(capabilities.PermissionState, "unknown", StringComparison.OrdinalIgnoreCase))
+        {
+            microphonePermissionState = capabilities.PermissionState;
+        }
+    }
+
+    private bool HasGrantedMicrophonePermission =>
+        string.Equals(microphonePermissionState, "granted", StringComparison.OrdinalIgnoreCase);
+
+    private async Task RefreshMicrophonePermissionStateAsync()
+    {
+        if (!canUseJsInterop)
+        {
+            return;
+        }
+
+        try
+        {
+            microphonePermissionState = await JsInterop.GetConversationMicrophonePermissionStateAsync();
+        }
+        catch (Exception ex) when (IsBenignJsInteropShutdownException(ex))
+        {
+            Logger.LogDebug(ex, "Skipping microphone permission refresh because the component is not interactive.");
+        }
+    }
+
+    private async Task<bool> EnsureMicrophonePermissionAsync(bool promptIfNeeded)
+    {
+        if (!canUseJsInterop)
+        {
+            return false;
+        }
+
+        await EnsureSpeechInteropConfiguredAsync();
+        if (!voiceInputSupported)
+        {
+            lastSpeechErrorCode = microphoneAccessSupported ? "speech-recognition-unsupported" : "service-not-allowed";
+            lastSpeechError = BuildMicrophonePermissionMessage(microphoneAccessSupported
+                ? "speech-recognition-unsupported"
+                : "unsupported");
+            return false;
+        }
+
+        await RefreshMicrophonePermissionStateAsync();
+
+        if (!HasGrantedMicrophonePermission && promptIfNeeded)
+        {
+            microphonePermissionState = await JsInterop.RequestConversationMicrophoneAccessAsync();
+        }
+
+        if (HasGrantedMicrophonePermission)
+        {
+            lastSpeechError = string.Empty;
+            lastSpeechErrorCode = null;
+            return true;
+        }
+
+        lastSpeechErrorCode = microphonePermissionState switch
+        {
+            "unavailable" => "audio-capture",
+            "unsupported" => "service-not-allowed",
+            _ => "not-allowed"
+        };
+
+        lastSpeechError = BuildMicrophonePermissionMessage(microphonePermissionState);
+        return false;
+    }
+
+    private static string BuildMicrophonePermissionMessage(string state) =>
+        state switch
+        {
+            "denied" => "Microphone access is blocked for this site. Click the mic icon in the address bar, change it to Allow, then refresh the page.",
+            "unavailable" => "The browser could not reopen the microphone right now. Tap the mic once to retry.",
+            "speech-recognition-unsupported" => "This browser can use the microphone, but it does not provide live speech-to-text for voice input on this page. That is why you are not seeing a microphone permission popup here.",
+            "unsupported" => "This page is not in a secure browser context for microphone access. On desktop, voice input needs HTTPS or localhost.",
+            _ => "Tap the mic once and allow microphone access to start voice input."
+        };
+
+    private static bool IsNonRetryableSpeechError(string? errorCode) =>
+        string.Equals(errorCode, "not-allowed", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(errorCode, "service-not-allowed", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(errorCode, "start-failed", StringComparison.OrdinalIgnoreCase);
+
+    private static bool ShouldSkipAutoResumeForSoftTurnFailure(string? errorCode) =>
+        string.Equals(errorCode, "no-speech", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(errorCode, "transcription-empty", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(errorCode, "transcription-failed", StringComparison.OrdinalIgnoreCase);
+
+    private async Task SelectScenario(ConversationScenario scenario)
+    {
+        if (activeScenario?.Id == scenario.Id)
+        {
+            return;
+        }
+
+        activeScenario = scenario;
+        await StartConversation();
+    }
+
+    private void OnInput(ChangeEventArgs e)
+    {
+        userInput = e.Value?.ToString() ?? string.Empty;
+        isVoiceDraftActive = false;
+    }
+
+    private async Task HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            await SendMessage();
+        }
+    }
+
+    [JSInvokable]
+    public Task OnSpeechRecognitionStarted()
+    {
+        isListening = true;
+        isVoiceDraftActive = true;
+        isVoiceTranscribing = false;
+        userInput = string.Empty;
+        lastSpeechError = string.Empty;
+        lastSpeechErrorCode = null;
+        QueueScrollToBottom();
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public Task OnSpeechRecognitionInterim(string transcript)
+    {
+        if (!string.IsNullOrWhiteSpace(transcript))
+        {
+            userInput = transcript;
+        }
+
+        isVoiceDraftActive = true;
+        QueueScrollToBottom();
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task OnSpeechRecognitionFinal(string transcript)
+    {
+        if (string.IsNullOrWhiteSpace(transcript))
+        {
+            return;
+        }
+
+        receivedFinalTranscriptDuringCurrentListeningSession = true;
+        isVoiceDraftActive = false;
+        isVoiceTranscribing = false;
+        userInput = transcript.Trim();
+        await InvokeAsync(StateHasChanged);
+        await SendMessageCoreAsync(transcript, fromSpeech: true);
+    }
+
+    [JSInvokable]
+    public Task OnSpeechRecognitionProcessing()
+    {
+        isListening = false;
+        isVoiceDraftActive = true;
+        isVoiceTranscribing = true;
+        QueueScrollToBottom();
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task OnSpeechRecognitionEnded(bool wasManualStop)
+    {
+        isListening = false;
+        if (!receivedFinalTranscriptDuringCurrentListeningSession && !isVoiceTranscribing)
+        {
+            isVoiceDraftActive = false;
+        }
+        await InvokeAsync(StateHasChanged);
+
+        if (disposed ||
+            wasManualStop ||
+            !voiceModeEnabled ||
+            !hasActivatedVoiceSession ||
+            !HasGrantedMicrophonePermission ||
+            receivedFinalTranscriptDuringCurrentListeningSession ||
+            ShouldSkipAutoResumeForSoftTurnFailure(lastSpeechErrorCode) ||
+            IsNonRetryableSpeechError(lastSpeechErrorCode) ||
+            isWaitingForReply ||
+            isAssistantSpeaking)
+        {
+            return;
+        }
+
+        await Task.Delay(string.Equals(lastSpeechErrorCode, "audio-capture", StringComparison.OrdinalIgnoreCase)
+            ? VoiceAutoResumeDelayMs + 250
+            : VoiceAutoResumeDelayMs);
+
+        if (!disposed && voiceModeEnabled && !isWaitingForReply && !isAssistantSpeaking)
+        {
+            await StartVoiceCaptureAsync();
+        }
+    }
+
+    [JSInvokable]
+    public Task OnSpeechRecognitionError(string error)
+    {
+        isListening = false;
+        isVoiceDraftActive = false;
+        isVoiceTranscribing = false;
+        lastSpeechErrorCode = error;
+
+        if (string.Equals(error, "not-allowed", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(error, "service-not-allowed", StringComparison.OrdinalIgnoreCase))
+        {
+            microphonePermissionState = "denied";
+        }
+        lastSpeechError = error switch
+        {
+            "no-speech" => "I did not catch anything that time.",
+            "audio-capture" => "Safari could not reopen the microphone for this turn. I'll try again automatically. If it still stalls, tap the mic once.",
+            "ios-stalled" => "Safari stayed in listening mode without producing text, so I'm reconnecting the microphone for the next turn.",
+            "transcription-empty" => "The server heard the recording but did not get usable text back. Please try that turn again.",
+            "transcription-failed" => "The phone recorded your turn, but the server-side transcription request failed. Please try again.",
+            "not-allowed" => "Microphone access is blocked for this site. Click the mic icon in the address bar, change it to Allow, then refresh the page.",
+            "service-not-allowed" => "Browser speech recognition is not allowed here. Chrome or Edge over localhost works best.",
+            _ => $"Voice input error: {error}"
+        };
+
+        if (!string.Equals(error, "no-speech", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(error, "ios-stalled", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(error, "aborted", StringComparison.OrdinalIgnoreCase))
+        {
+            Toast.ShowError(lastSpeechError);
+        }
+
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public Task OnJsTimeUpdate(double currentTime)
+    {
+        if (string.IsNullOrEmpty(activePlaybackChunkId) ||
+            string.IsNullOrEmpty(activePlaybackFullText) ||
+            activePlaybackDurationSeconds <= 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        var progress = Math.Clamp(currentTime / Math.Max(activePlaybackDurationSeconds, 0.1d), 0d, 1d);
+        var nextLength = Math.Clamp(
+            (int)Math.Ceiling(activePlaybackFullText.Length * progress),
+            0,
+            activePlaybackFullText.Length);
+
+        return UpdateTypewriterLengthAsync(nextLength);
+    }
+
+    [JSInvokable]
+    public Task OnBrowserSpeechBoundary(int charIndex)
+    {
+        if (string.IsNullOrEmpty(activePlaybackChunkId) || string.IsNullOrEmpty(activePlaybackFullText))
+        {
+            return Task.CompletedTask;
+        }
+
+        var nextLength = Math.Clamp(charIndex + 1, 0, activePlaybackFullText.Length);
+        return UpdateTypewriterLengthAsync(nextLength);
+    }
+
+    [JSInvokable]
+    public async Task OnBrowserSpeechFailed(string error)
+    {
+        Logger.LogWarning("Browser speech fallback failed: {Error}", error);
+        await CompletePlaybackAsync(revealFullText: true, restartListening: pendingResumeListening);
+
+        if (!suppressActivePlaybackErrors)
+        {
+            Toast.ShowError("Browser speech fallback failed.");
+        }
+    }
+
+    [JSInvokable]
+    public async Task OnJsPlaybackEnded()
+    {
+        await CompletePlaybackAsync(revealFullText: true, restartListening: pendingResumeListening);
+    }
+
+    private async Task StopAudio()
+    {
+        pendingResumeListening = false;
+        suppressActivePlaybackErrors = false;
+        isPlayingAudio = false;
+        isAssistantSpeaking = false;
+        CancelPlaybackCompletionFallback();
+        CancelTypewriterAnimation();
+        ClearTypewriterState(revealFullText: true);
+
+        if (!canUseJsInterop)
+        {
+            return;
+        }
+
+        try
+        {
+            await JS.InvokeVoidAsync("audioInterop.stopTimeTracking");
+            await JS.InvokeVoidAsync("audioInterop.stop");
+            await JsInterop.StopSpeechAsync();
+        }
+        catch (Exception ex) when (IsBenignJsInteropShutdownException(ex))
+        {
+            Logger.LogDebug(ex, "Skipping audio shutdown because the component is not interactive.");
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        disposed = true;
+        StopActivityTimer();
+        await StopVoiceCaptureAsync();
+        await StopAudio();
+        dotNetRef?.Dispose();
+    }
+
+    private async Task GoBack()
+    {
+        disposed = true;
+        StopActivityTimer();
+        await StopVoiceCaptureAsync();
+        await StopAudio();
+        NavManager.NavigateTo("/");
+    }
+
+    private void StopActivityTimer()
+    {
+        if (ActivityTimer.IsActive)
+        {
+            ActivityTimer.Pause();
+            ActivityTimer.StopSession();
+        }
+    }
+
+    private string LoadConversationLanguage(UserProfile? profile)
+    {
+        var preferred = Preferences.Get(ConversationLanguagePreferenceKey, DefaultConversationLanguage);
+        if (!string.IsNullOrWhiteSpace(preferred))
+        {
+            return NormalizeLanguage(preferred);
+        }
+
+        return DefaultConversationLanguage;
+    }
+
+    private static string NormalizeLanguage(string? language)
+    {
+        if (string.IsNullOrWhiteSpace(language))
+        {
+            return DefaultConversationLanguage;
+        }
+
+        foreach (var supportedLanguage in SentenceStudio.Common.Constants.Languages)
+        {
+            if (string.Equals(supportedLanguage, language, StringComparison.OrdinalIgnoreCase))
+            {
+                return supportedLanguage;
+            }
+        }
+
+        return DefaultConversationLanguage;
+    }
+
+    private static IReadOnlyList<string> GetQuickPhrases(string? language)
+    {
+        if (!string.IsNullOrWhiteSpace(language) &&
+            QuickPhrasesByLanguage.TryGetValue(language, out var phrases))
+        {
+            return phrases;
+        }
+
+        return QuickPhrasesByLanguage[DefaultConversationLanguage];
+    }
+
+    private void ApplyResourceConversationTurn(ResourceConversationExchangeResult turn)
+    {
+        if (turn.State is null)
+        {
+            return;
+        }
+
+        resourceConversationId = turn.ConversationId;
+        resourceConversationState = turn.State;
+        resourceConversationPack = turn.State.Pack;
+    }
+
+    private string GetResourceFocusLabel() =>
+        string.IsNullOrWhiteSpace(resourceConversationState?.CurrentFocusLabel)
+            ? "Warm-up understanding"
+            : resourceConversationState.CurrentFocusLabel;
+
+    private string GetResourceDifficultyLabel() =>
+        resourceConversationState?.Difficulty switch
+        {
+            "harder" => "Harder",
+            "easier" => "Easier",
+            _ => "Steady"
+        };
+
+    private string GetResourceModeLabel() =>
+        resourceConversationState?.CurrentMode switch
+        {
+            "check_understanding" => "Check understanding",
+            "transfer_to_real_life" => "Real-life transfer",
+            "clarify" => "Clarify and model",
+            "recycle" => "Recycle key language",
+            "simplify" => "Simplify and support",
+            "deepen" => "Deepen the discussion",
+            _ => "Teach from the text"
+        };
+
+    private string GetResourceSuggestionLabel() =>
+        resourceConversationState?.CurrentMode switch
+        {
+            "check_understanding" => "Try answering like this",
+            "transfer_to_real_life" => "Try connecting it to real life",
+            _ => "Try replying like this"
+        };
+
+    private int GetTeachingPointCount() => resourceConversationPack?.TeachingPoints.Count ?? 0;
+
+    private int GetCompletedTeachingPointCount() => resourceConversationState?.CompletedTeachingPointIds.Count ?? 0;
+
+    private int GetCheckPointCount() => resourceConversationPack?.ComprehensionChecks.Count ?? 0;
+
+    private int GetCompletedCheckPointCount() => resourceConversationState?.CompletedCheckPointIds.Count ?? 0;
+
+    private int GetTopicCount() => resourceConversationPack?.Topics.Count ?? 0;
+
+    private int GetCoveredTopicCount() => resourceConversationState?.CoveredTopicIds.Count ?? 0;
+
+    private bool IsTeachingPointCompleted(string id) =>
+        !string.IsNullOrWhiteSpace(id) &&
+        (resourceConversationState?.CompletedTeachingPointIds.Contains(id, StringComparer.OrdinalIgnoreCase) ?? false);
+
+    private bool IsCheckPointCompleted(string id) =>
+        !string.IsNullOrWhiteSpace(id) &&
+        (resourceConversationState?.CompletedCheckPointIds.Contains(id, StringComparer.OrdinalIgnoreCase) ?? false);
+
+    private bool IsTopicCovered(string id) =>
+        !string.IsNullOrWhiteSpace(id) &&
+        (resourceConversationState?.CoveredTopicIds.Contains(id, StringComparer.OrdinalIgnoreCase) ?? false);
+
+    private string GetAssistantName() => IsResourceMode ? "Coach" : activeScenario?.PersonaName ?? "AI";
+
+    private bool ShouldShowVoiceDraftBubble() =>
+        isVoiceDraftActive && (isListening || isVoiceTranscribing || !string.IsNullOrWhiteSpace(userInput));
+
+    private string GetVoiceDraftLabel()
+    {
+        if (isListening && string.IsNullOrWhiteSpace(userInput))
+        {
+            return "Listening";
+        }
+
+        if (isVoiceTranscribing)
+        {
+            return "Transcribing";
+        }
+
+        if (isListening)
+        {
+            return "Voice draft";
+        }
+
+        return "Ready to send";
+    }
+
+    private string GetDisplayedText(ConversationChunk chunk)
+    {
+        return displayTextOverrides.TryGetValue(chunk.Id, out var displayText)
+            ? displayText
+            : chunk.Text ?? string.Empty;
+    }
+
+    private bool IsTypewriterChunk(ConversationChunk chunk)
+    {
+        return isAssistantSpeaking &&
+               !string.IsNullOrEmpty(activePlaybackChunkId) &&
+               string.Equals(activePlaybackChunkId, chunk.Id, StringComparison.Ordinal);
+    }
+
+    private string GetVoiceStatusLabel()
+    {
+        if (isListening)
+        {
+            return "Listening";
+        }
+
+        if (isVoiceTranscribing)
+        {
+            return "Transcribing";
+        }
+
+        if (isAssistantSpeaking)
+        {
+            return "Speaking";
+        }
+
+        if (isWaitingForReply)
+        {
+            return "Thinking";
+        }
+
+        if (!voiceInputSupported && microphoneAccessSupported)
+        {
+            return "Typing Only";
+        }
+
+        if (voiceModeEnabled && !HasGrantedMicrophonePermission)
+        {
+            return "Voice Ready";
+        }
+
+        return voiceModeEnabled ? "Voice On" : "Voice Off";
+    }
+
+    private string GetVoiceStatusBadgeClass()
+    {
+        if (isListening)
+        {
+            return "bg-danger";
+        }
+
+        if (isVoiceTranscribing)
+        {
+            return "bg-info text-dark";
+        }
+
+        if (isAssistantSpeaking)
+        {
+            return "bg-primary";
+        }
+
+        if (isWaitingForReply)
+        {
+            return "bg-warning text-dark";
+        }
+
+        if (!voiceInputSupported && microphoneAccessSupported)
+        {
+            return "bg-secondary";
+        }
+
+        if (voiceModeEnabled && !HasGrantedMicrophonePermission)
+        {
+            return "bg-info text-dark";
+        }
+
+        return voiceModeEnabled ? "bg-success" : "bg-secondary";
+    }
+
+    private string GetVoiceStatusText()
+    {
+        if (string.Equals(lastSpeechErrorCode, "audio-capture", StringComparison.OrdinalIgnoreCase) &&
+            voiceModeEnabled &&
+            hasActivatedVoiceSession)
+        {
+            return "I'm reopening the microphone for the next turn. If Safari still hesitates, tap the mic once and we'll continue.";
+        }
+
+        if (isListening)
+        {
+            return string.IsNullOrWhiteSpace(userInput)
+                ? "I'm listening. I'll wait for a short pause before sending your turn."
+                : $"Listening: {userInput}";
+        }
+
+        if (isVoiceTranscribing)
+        {
+            return "I'm turning your voice into text now.";
+        }
+
+        if (isAssistantSpeaking)
+        {
+            return "I'm speaking right now. As soon as I finish, I'll reopen the mic for the next turn.";
+        }
+
+        if (isWaitingForReply)
+        {
+            return "I'm thinking about the best reply.";
+        }
+
+        if (!voiceInputSupported)
+        {
+            if (microphoneAccessSupported)
+            {
+                return "This browser can see your microphone, but it does not expose live speech-to-text here. That is why the app is not opening a voice-input permission prompt on desktop in this browser.";
+            }
+
+            if (!isSecureConversationContext)
+            {
+                return "This page is running over HTTP, so desktop browsers hide microphone access. Voice input works on https:// pages or on localhost/127.0.0.1 through the tunnel.";
+            }
+
+            return "Type your message normally. Replies will still be spoken automatically when audio is available.";
+        }
+
+        if (IsResourceMode && resourceConversationState is not null)
+        {
+            var focus = GetResourceFocusLabel();
+            var mode = GetResourceModeLabel();
+
+            if (voiceModeEnabled)
+            {
+                return HasGrantedMicrophonePermission
+                    ? $"We're working from this text. Current focus: {focus}. Right now I'm in {mode.ToLowerInvariant()} mode, and I'll adapt based on what you say."
+                    : $"We're working from this text. Current focus: {focus}. Tap the mic once to allow voice and keep the lesson flowing.";
+            }
+
+            return $"We're working from this text. Current focus: {focus}. {mode} is next, so type or tap the mic when you're ready.";
+        }
+
+        if (voiceModeEnabled)
+        {
+            if (!HasGrantedMicrophonePermission)
+            {
+                return "Tap the mic once and allow microphone access. After that, hands-free mode will keep listening automatically.";
+            }
+
+            return hasActivatedVoiceSession
+                ? "Hands-free mode is on. I'll wait for a short pause before sending, then listen again after each spoken reply."
+                : "Hands-free mode is ready. Tap the mic once to begin.";
+        }
+
+        return "Voice mode is off. You can still tap the mic for a single turn or just type.";
+    }
+
+    private string GetInputPlaceholder()
+    {
+        if (isListening)
+        {
+            return "Listening...";
+        }
+
+        if (isVoiceTranscribing)
+        {
+            return "Transcribing...";
+        }
+
+        if (IsResourceMode)
+        {
+            return resourceConversationState?.CurrentMode switch
+            {
+                "check_understanding" => "Answer the text question, explain the idea, or use a suggested reply...",
+                "transfer_to_real_life" => "Connect the text to your own life, opinion, or experience...",
+                _ => "Respond to the text, ask about a word or phrase, or use a suggested reply..."
+            };
+        }
+
+        return voiceInputSupported
+            ? "Speak naturally or type your message..."
+            : "Type your message...";
+    }
+
+    private string GetCompactVoiceStatusText()
+    {
+        if (isListening)
+        {
+            return string.IsNullOrWhiteSpace(userInput)
+                ? "Speak, then pause when you're done."
+                : $"Listening: {userInput}";
+        }
+
+        if (isVoiceTranscribing)
+        {
+            return "Turning your speech into text...";
+        }
+
+        if (isAssistantSpeaking)
+        {
+            return "Reply is playing now.";
+        }
+
+        if (isWaitingForReply)
+        {
+            return "Thinking about the next reply.";
+        }
+
+        if (string.Equals(lastSpeechErrorCode, "audio-capture", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(lastSpeechErrorCode, "ios-stalled", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Safari is reconnecting the mic for the next turn.";
+        }
+
+        if (voiceModeEnabled)
+        {
+            return HasGrantedMicrophonePermission
+                ? "Auto listen is on."
+                : "Tap the mic once to begin.";
+        }
+
+        return "Type or tap the mic.";
+    }
+
+    private void QueueScrollToBottom()
+    {
+        pendingScrollToBottom = true;
+    }
+
+    private async Task ScrollChatToBottomAsync()
+    {
+        pendingScrollToBottom = false;
+
+        if (!canUseJsInterop)
+        {
+            return;
+        }
+
+        try
+        {
+            await JsInterop.ScrollElementToBottomAsync(chatContainer);
+        }
+        catch (Exception ex) when (IsBenignJsInteropShutdownException(ex))
+        {
+            Logger.LogDebug(ex, "Skipping chat scroll because the component is not interactive.");
+        }
+    }
+
+    private void BeginTypewriter(ConversationChunk chunk, bool useTypewriter)
+    {
+        CancelTypewriterAnimation();
+
+        if (!useTypewriter || string.IsNullOrWhiteSpace(chunk.Text))
+        {
+            activePlaybackChunkId = null;
+            activePlaybackFullText = string.Empty;
+            activePlaybackDurationSeconds = 0;
+            activePlaybackVisibleLength = 0;
+            displayTextOverrides.Remove(chunk.Id);
+            return;
+        }
+
+        activePlaybackChunkId = chunk.Id;
+        activePlaybackFullText = chunk.Text;
+        activePlaybackDurationSeconds = 0;
+        activePlaybackVisibleLength = GetInitialTypewriterRevealLength(chunk.Text);
+        displayTextOverrides[chunk.Id] = chunk.Text[..activePlaybackVisibleLength];
+    }
+
+    private Task UpdateTypewriterLengthAsync(int nextLength)
+    {
+        if (string.IsNullOrEmpty(activePlaybackChunkId) ||
+            string.IsNullOrEmpty(activePlaybackFullText) ||
+            nextLength <= activePlaybackVisibleLength)
+        {
+            return Task.CompletedTask;
+        }
+
+        activePlaybackVisibleLength = nextLength;
+        displayTextOverrides[activePlaybackChunkId] = activePlaybackFullText[..nextLength];
+        QueueScrollToBottom();
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private void ClearTypewriterState(bool revealFullText)
+    {
+        CancelTypewriterAnimation();
+
+        if (!string.IsNullOrEmpty(activePlaybackChunkId))
+        {
+            if (revealFullText)
+            {
+                displayTextOverrides.Remove(activePlaybackChunkId);
+            }
+            else
+            {
+                displayTextOverrides[activePlaybackChunkId] = string.Empty;
+            }
+        }
+
+        activePlaybackChunkId = null;
+        activePlaybackFullText = string.Empty;
+        activePlaybackDurationSeconds = 0;
+        activePlaybackVisibleLength = 0;
+    }
+
+    private async Task CompletePlaybackAsync(bool revealFullText, bool restartListening)
+    {
+        if (!isPlayingAudio && !isAssistantSpeaking)
+        {
+            return;
+        }
+
+        isPlayingAudio = false;
+        isAssistantSpeaking = false;
+        CancelPlaybackCompletionFallback();
+
+        ClearTypewriterState(revealFullText);
+        pendingResumeListening = false;
+        suppressActivePlaybackErrors = false;
+        QueueScrollToBottom();
+        await InvokeAsync(StateHasChanged);
+
+        if (restartListening &&
+            voiceModeEnabled &&
+            hasActivatedVoiceSession &&
+            voiceInputSupported &&
+            !disposed &&
+            !isWaitingForReply)
+        {
+            await Task.Delay(VoiceAutoResumeDelayMs);
+
+            if (!disposed && !isWaitingForReply && !isAssistantSpeaking)
+            {
+                await StartVoiceCaptureAsync();
+            }
+        }
+    }
+
+    private void StartTypewriterFallbackAnimation(double durationSeconds)
+    {
+        if (string.IsNullOrEmpty(activePlaybackChunkId) ||
+            string.IsNullOrEmpty(activePlaybackFullText))
+        {
+            return;
+        }
+
+        CancelTypewriterAnimation();
+        typewriterAnimationCts = new CancellationTokenSource();
+        _ = RunTypewriterFallbackAnimationAsync(durationSeconds, typewriterAnimationCts.Token);
+    }
+
+    private void SchedulePlaybackCompletionFallback(double durationSeconds)
+    {
+        CancelPlaybackCompletionFallback();
+
+        if (durationSeconds <= 0 || double.IsNaN(durationSeconds) || double.IsInfinity(durationSeconds))
+        {
+            return;
+        }
+
+        playbackCompletionCts = new CancellationTokenSource();
+        var token = playbackCompletionCts.Token;
+        var delayMs = (int)Math.Clamp(Math.Ceiling(durationSeconds * 1000d) + 2200d, 2200d, 45000d);
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delayMs, token);
+
+                if (token.IsCancellationRequested || disposed || !isAssistantSpeaking)
+                {
+                    return;
+                }
+
+                await InvokeAsync(() => CompletePlaybackAsync(revealFullText: true, restartListening: pendingResumeListening));
+            }
+            catch (TaskCanceledException)
+            {
+            }
+        }, token);
+    }
+
+    private async Task RunTypewriterFallbackAnimationAsync(double durationSeconds, CancellationToken cancellationToken)
+    {
+        var totalLength = activePlaybackFullText.Length;
+        if (totalLength == 0)
+        {
+            return;
+        }
+
+        var initialLength = activePlaybackVisibleLength;
+        var safeDurationSeconds = durationSeconds > 0
+            ? durationSeconds
+            : EstimateSpeechDurationSeconds(activePlaybackFullText);
+        var totalDurationMs = Math.Max(1400d, safeDurationSeconds * 1000d);
+        var startedAt = DateTime.UtcNow;
+
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested &&
+                   !disposed &&
+                   activePlaybackVisibleLength < totalLength)
+            {
+                var elapsedMs = (DateTime.UtcNow - startedAt).TotalMilliseconds;
+                var progress = Math.Clamp(elapsedMs / totalDurationMs, 0d, 1d);
+                var nextLength = initialLength + (int)Math.Ceiling((totalLength - initialLength) * progress);
+                await UpdateTypewriterLengthAsync(Math.Min(totalLength, nextLength));
+
+                if (progress >= 1d)
+                {
+                    break;
+                }
+
+                await Task.Delay(45, cancellationToken);
+            }
+
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                await UpdateTypewriterLengthAsync(totalLength);
+            }
+        }
+        catch (TaskCanceledException)
+        {
+        }
+    }
+
+    private void CancelTypewriterAnimation()
+    {
+        if (typewriterAnimationCts is null)
+        {
+            return;
+        }
+
+        try
+        {
+            typewriterAnimationCts.Cancel();
+        }
+        catch
+        {
+        }
+
+        typewriterAnimationCts.Dispose();
+        typewriterAnimationCts = null;
+    }
+
+    private void CancelPlaybackCompletionFallback()
+    {
+        if (playbackCompletionCts is null)
+        {
+            return;
+        }
+
+        try
+        {
+            playbackCompletionCts.Cancel();
+        }
+        catch
+        {
+        }
+
+        playbackCompletionCts.Dispose();
+        playbackCompletionCts = null;
+    }
+
+    private static int GetInitialTypewriterRevealLength(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return 0;
+        }
+
+        var maxProbeLength = Math.Min(text.Length, 24);
+        for (var i = Math.Min(8, maxProbeLength - 1); i < maxProbeLength; i++)
+        {
+            if (char.IsWhiteSpace(text[i]) || char.IsPunctuation(text[i]))
+            {
+                return i + 1;
+            }
+        }
+
+        return Math.Min(text.Length, 18);
+    }
+
+    private static double EstimateSpeechDurationSeconds(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return 2d;
+        }
+
+        return Math.Clamp(text.Length / 13d, 2d, 18d);
+    }
+
+    private static bool IsBenignJsInteropShutdownException(Exception ex)
+    {
+        return ex is JSDisconnectedException
+            || (ex is JSException jsException &&
+                jsException.Message.Contains("Failed to fetch dynamically imported module", StringComparison.OrdinalIgnoreCase))
+            || (ex is InvalidOperationException invalidOperation &&
+                invalidOperation.Message.Contains("statically rendered", StringComparison.OrdinalIgnoreCase));
+    }
+}

@@ -1,0 +1,154 @@
+@page "/auth/login"
+@attribute [AllowAnonymous]
+
+<div class="d-flex vh-100 align-items-center justify-content-center">
+    <div class="w-100" style="max-width: 440px; padding: 1rem;">
+        <div class="text-center mb-4">
+            <h1 class="text-primary-ss fs-3 fw-bold">
+                <i class="bi bi-translate me-2"></i>SentenceStudio
+            </h1>
+        </div>
+        <div class="card shadow-sm border-0">
+            <div class="card-body p-4">
+        <h2 class="card-title text-center mb-4">Sign In</h2>
+
+        @if (!string.IsNullOrEmpty(errorMessage))
+        {
+            <div class="alert alert-danger mb-3" role="alert">
+                @errorMessage
+            </div>
+        }
+
+        <div class="mb-3">
+            <label class="form-label" for="email">Email</label>
+            <input type="email" id="email" class="form-control"
+                   @bind="email" @bind:event="oninput" placeholder="you@example.com" disabled="@isBusy" />
+        </div>
+
+        <div class="mb-3">
+            <label class="form-label" for="password">Password</label>
+            <div class="input-group">
+                <input type="@(showPassword ? "text" : "password")" id="password" class="form-control"
+                       @bind="password" @bind:event="oninput" placeholder="Password" disabled="@isBusy" />
+                <button class="btn btn-outline-secondary" type="button" @onclick="() => showPassword = !showPassword" disabled="@isBusy">
+                    <i class="bi @(showPassword ? "bi-eye-slash" : "bi-eye")"></i>
+                </button>
+            </div>
+        </div>
+
+        <div class="mb-3 form-check">
+            <input type="checkbox" class="form-check-input" id="rememberMe" @bind="rememberMe" disabled="@isBusy" />
+            <label class="form-check-label" for="rememberMe">
+                Remember me
+            </label>
+        </div>
+
+        <div class="d-grid gap-2 mb-3">
+            <button class="btn btn-primary w-100" @onclick="HandleLogin" disabled="@(!CanSubmit)">
+                @if (isBusy)
+                {
+                    <span class="spinner-border spinner-border-sm me-2"></span>
+                    <span>Signing in...</span>
+                }
+                else
+                {
+                    <span>Sign In</span>
+                }
+            </button>
+        </div>
+
+        <hr />
+        <div class="text-center">
+            <p class="mb-2">
+                <a href="/auth/forgot-password">Forgot your password?</a>
+            </p>
+            <p>
+                Don't have an account?
+                <a href="/auth/register">Create one</a>
+            </p>
+        </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Inject] private IAuthService AuthService { get; set; } = default!;
+    [Inject] private SentenceStudio.Abstractions.IPreferencesService Preferences { get; set; } = default!;
+    [Inject] private NavigationManager NavManager { get; set; } = default!;
+    [Inject] private ILogger<LoginPage> Logger { get; set; } = default!;
+
+    private string email = "";
+    private string password = "";
+    private string? errorMessage;
+    private bool isBusy;
+    private bool showPassword;
+    private bool rememberMe;
+
+    private bool CanSubmit => !isBusy
+        && !string.IsNullOrWhiteSpace(email)
+        && !string.IsNullOrWhiteSpace(password);
+
+    private async Task HandleLogin()
+    {
+        if (!CanSubmit) return;
+
+        isBusy = true;
+        errorMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            var result = await AuthService.SignInAsync(email.Trim(), password);
+
+            if (result is not null)
+            {
+                Logger.LogInformation("Signed in as {User}", result.UserName);
+
+                Preferences.Set("app_is_authenticated", true);
+                
+                if (rememberMe)
+                {
+                    Preferences.Set("remember_me", true);
+                    Preferences.Set("remember_email", email.Trim());
+                }
+
+                // If the token contains a userId|token pair, redirect to HTTP sign-in endpoint
+                // (Blazor Server can't set cookies over WebSocket)
+                if (result.AccessToken?.Contains('|') == true)
+                {
+                    var parts = result.AccessToken.Split('|', 2);
+                    var signInUrl = $"/account-action/AutoSignIn?userId={Uri.EscapeDataString(parts[0])}&token={Uri.EscapeDataString(parts[1])}&returnUrl=/";
+                    NavManager.NavigateTo(signInUrl, forceLoad: true);
+                }
+                else
+                {
+                    NavManager.NavigateTo("/", forceLoad: true);
+                }
+            }
+            else
+            {
+                errorMessage = "Invalid email or password. Please try again.";
+            }
+        }
+        catch (NotSupportedException)
+        {
+            errorMessage = "Email/password login is not available with the current authentication configuration.";
+        }
+        catch (HttpRequestException ex)
+        {
+            Logger.LogError(ex, "Login connectivity error");
+            errorMessage = "Cannot reach the server. Please check your connection and try again.";
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Login failed");
+            errorMessage = "An unexpected error occurred. Please try again.";
+        }
+        finally
+        {
+            isBusy = false;
+            StateHasChanged();
+        }
+    }
+}

@@ -1,0 +1,31 @@
+You are helping a {{ native_language }}-speaking learner study {{ target_language }} from a transcript.
+
+{{ if video_title }}Source title: "{{ video_title }}"{{ end }}
+{{ if channel_name }}Source channel: {{ channel_name }}{{ end }}
+
+Transcript:
+{{ transcript }}
+
+{{ if existing_terms }}
+Avoid repeating these existing items:
+{{ for term in existing_terms }}{{ term }}{{ if for.last == false }}, {{ end }}{{ end }}
+{{ end }}
+
+Return the provided structured response type with at most {{ max_words }} useful target-language learning items.
+
+Prefer a balanced mix of:
+- single words
+- short phrases or collocations
+- reusable expressions or sentence patterns
+- short full sentences only when they are clearly reusable
+
+Rules:
+1. Extract only target-language items.
+2. Favor practical conversational material over rare or overly technical items.
+3. Prefer normalized reusable forms, not one-off inflections.
+4. Avoid duplicates or near-duplicates.
+5. If you include exampleSentence, copy it from the transcript.
+6. If you include exampleSentenceTranslation, translate that transcript sentence into {{ native_language }}.
+{{ if proficiency_level }}
+7. Bias difficulty toward level {{ proficiency_level }} and slightly above when useful.
+{{ end }}

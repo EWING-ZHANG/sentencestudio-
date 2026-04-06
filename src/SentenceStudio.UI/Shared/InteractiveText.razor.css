@@ -1,0 +1,51 @@
+.interactive-text {
+    color: var(--bs-body-color);
+    user-select: text;
+    cursor: default;
+}
+
+.interactive-text__paragraph {
+    margin: 0 0 1.35em;
+}
+
+.interactive-text__paragraph:last-child {
+    margin-bottom: 0;
+}
+
+.sentence {
+    transition: background-color 0.18s ease, box-shadow 0.18s ease;
+    border-radius: 0.75rem;
+    padding: 0.05em 0.12em;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+}
+
+.word {
+    cursor: pointer;
+    border-radius: 0.55rem;
+    padding: 0.02em 0.08em;
+    transition: background-color 0.18s ease, box-shadow 0.18s ease, color 0.18s ease;
+}
+
+.word:hover {
+    background-color: rgba(var(--bs-primary-rgb), 0.12);
+    box-shadow: 0 0 0 1px rgba(var(--bs-primary-rgb), 0.12);
+}
+
+.word--vocab {
+    color: var(--bs-primary);
+    font-weight: 600;
+    text-decoration: underline;
+    text-decoration-color: rgba(var(--bs-primary-rgb), 0.35);
+    text-decoration-thickness: 0.12em;
+    text-underline-offset: 0.22em;
+}
+
+.word--vocab:hover {
+    background-color: rgba(var(--bs-primary-rgb), 0.14);
+}
+
+.sentence--selected {
+    background-color: rgba(var(--bs-primary-rgb), 0.11);
+    box-shadow: 0 0 0 1px rgba(var(--bs-primary-rgb), 0.15);
+}
